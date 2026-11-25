@@ -536,6 +536,68 @@ public sealed class ForgejoClient : IDisposable
     }
 
     /// <summary>
+    /// UpdateLabelAsync: rename / recolor / re-describe a repository label.
+    /// Back: <c>PATCH /repos/{owner}/{name}/labels/{labelId}</c> with the
+    /// sparse <c>EditLabelOption</c> body <c>{name?, color?, description?}</c>
+    /// → 200 with the updated <see cref="Label"/> document.
+    /// </summary>
+    /// <remarks>
+    /// The label must be addressed by its numeric id — the MCP surface
+    /// resolves label names to ids via <see cref="ListLabelsAsync"/>
+    /// (label_not_found for unknown names), mirroring the create_issue
+    /// name→id contract. Only the supplied fields go on the wire; a
+    /// request with no fields throws ArgumentException (no_fields) before
+    /// any HTTP call. Verified live on the acceptance instance
+    /// (git.home.internal, Forgejo 16.0.3, 2026-11-25): PATCH applies
+    /// name/color/description and returns the full Label document;
+    /// swagger: PATCH/DELETE /repos/{o}/{n}/labels/{id}, id is an integer
+    /// path parameter.
+    /// </remarks>
+    public Task<Label> UpdateLabelAsync(string owner, string name, long labelId, UpdateLabelRequest req, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (labelId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(labelId), labelId, "labelId must be positive.");
+
+        var wire = new Dictionary<string, object?>();
+        if (!string.IsNullOrWhiteSpace(req.Name)) wire["name"] = req.Name;
+        if (!string.IsNullOrWhiteSpace(req.Color)) wire["color"] = req.Color;
+        if (!string.IsNullOrWhiteSpace(req.Description)) wire["description"] = req.Description;
+        if (wire.Count == 0)
+        {
+            throw new ArgumentException(
+                "no_fields: provide at least one of name, color, description (a zero-field update is not allowed).",
+                nameof(req));
+        }
+
+        return SendAsync<Label>(HttpMethod.Patch, $"/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/labels/{labelId}", wire, ct);
+    }
+
+    /// <summary>
+    /// DeleteLabelAsync: delete a repository label by its numeric id.
+    /// Back: <c>DELETE /repos/{owner}/{name}/labels/{labelId}</c> → 204
+    /// (empty body).
+    /// </summary>
+    /// <remarks>
+    /// The acceptance instance answers 204 even for unknown ids
+    /// (idempotent delete — verified live 2026-11-25), so a typed
+    /// not-found error for an unknown label comes from the surface's
+    /// name→id resolution (label_not_found), not from the API. A numeric
+    /// id passed through for a label that no longer exists therefore
+    /// reports success; the name-based path is the documented, typed one.
+    /// </remarks>
+    public Task DeleteLabelAsync(string owner, string name, long labelId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (labelId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(labelId), labelId, "labelId must be positive.");
+
+        return SendAsyncCore(HttpMethod.Delete, $"/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/labels/{labelId}", null, null, ct);
+    }
+
+    /// <summary>
     /// Updates an issue — backing of <c>update_issue</c> (mutation).
     /// </summary>
     /// <remarks>
@@ -1605,5 +1667,25 @@ public sealed record UpdateIssueRequest
 
     /// <summary>Label ids to REMOVE (incremental; do not change others).</summary>
     public IReadOnlyList<long>? RemoveLabelIds { get; init; }
+}
+
+/// <summary>
+/// The sparse wire fields for updating a label (issue #39). All fields
+/// optional; a request with no fields is rejected (no_fields) — a
+/// zero-field update is a caller error, not a no-op against the API.
+/// Maps to the <c>EditLabelOption</c> PATCH body
+/// <c>{name?, color?, description?}</c> of
+/// <c>PATCH /repos/{o}/{n}/labels/{id}</c>.
+/// </summary>
+public sealed record UpdateLabelRequest
+{
+    /// <summary>New label name (rename).</summary>
+    public string? Name { get; init; }
+
+    /// <summary>New label color, e.g. "ff0000".</summary>
+    public string? Color { get; init; }
+
+    /// <summary>New label description.</summary>
+    public string? Description { get; init; }
 }
 
