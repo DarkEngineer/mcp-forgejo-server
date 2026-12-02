@@ -11,19 +11,19 @@ fi
 
 : "${FORGEJO_TOKEN:?publish_release.sh: FORGEJO_TOKEN not set}"
 
-# Jeśli FORGEJO_API_URL nie jest ustawiony, spróbuj zbudować go ze standardowych zmiennych Actions
+# If FORGEJO_API_URL is not set, try to build it from the standard Actions variables
 if [ -z "${FORGEJO_API_URL:-}" ]; then
   SERVER_URL="${GITHUB_SERVER_URL:-https://forgejo.example.com}"
   FORGEJO_API_URL="${SERVER_URL%/}/api/v1"
 fi
 
-# Pobieranie tagu z kontekstu runnera
+# Get the tag from the runner context
 TAG="${RELEASE_TAG:-${GITHUB_REF_NAME:-}}"
 [ -n "$TAG" ] || { TAG="${GITHUB_REF#refs/tags/}"; : "${TAG:=$GITHUB_REF}"; }
 [ -n "$TAG" ] || { echo "publish_release.sh: no tag (RELEASE_TAG/GITHUB_REF_NAME unset)" >&2; exit 1; }
 
 API="${FORGEJO_API_URL%/}"
-# NAPRAWIONE: Użycie właściwej zmiennej $FORGEJO_TOKEN zamiast maskowanego tekstu "***"
+# FIXED: use the real $FORGEJO_TOKEN variable instead of the masked "***" literal
 AUTH="Authorization: token ${FORGEJO_TOKEN}"
 REPO_API="$API/repos/$REPO"
 
