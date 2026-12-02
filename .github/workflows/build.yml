@@ -75,26 +75,26 @@ jobs:
         env:
           # Uses the built-in github.token context token (contents: write).
           GH_TOKEN: ${{ github.token }}
+          # Release notes live in a YAML block scalar (not inside the run
+          # script): a multi-line shell string dedented to column 1 would
+          # terminate the `run: |` block scalar and break the workflow YAML.
+          RELEASE_NOTES: |
+            Self-contained linux-x64 package: bundles the .NET runtime, so the
+            target machine needs no .NET install.
+
+            Verify:  sha256sum -c forgejo-mcp-server-*.tar.gz.sha256
+            Install: tar -xzf forgejo-mcp-server-*.tar.gz && cd forgejo-mcp-server-* && bash install.sh
         run: |
           set -uo pipefail
           TAG="${GITHUB_REF_NAME}"
           TARBALL="$(ls dist/*.tar.gz | head -n1)"
-          NOTES="Self-contained linux-x64 package: bundles the .NET runtime, so the target machine needs no .NET install.
-
-Verify:
-    sha256sum -c $(basename "$TARBALL").sha256
-
-Install:
-    tar -xzf $(basename "$TARBALL")
-    cd $(basename "${TARBALL%.tar.gz}")
-    bash install.sh"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists - attaching assets in place."
             gh release upload "$TAG" "$TARBALL" "$TARBALL.sha256" --clobber
           else
             gh release create "$TAG" \
               --title "$TAG" \
-              --notes "$NOTES" \
+              --notes "$RELEASE_NOTES" \
               "$TARBALL" "$TARBALL.sha256"
           fi
           gh release view "$TAG"
