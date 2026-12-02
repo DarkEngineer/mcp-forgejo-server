@@ -1,7 +1,18 @@
 name: Build & Publish
 
-# Tworzy pakiet przy każdym pushu do main.
-# Dla tagów v* (np. v1.0.0) tworzy wydanie (Release) w Forgejo i dodaje plik tar.gz wraz z .sha256.
+# Builds the self-contained Linux package on every push to main and on
+# manual (workflow_dispatch) runs, and uploads dist/*.tar.gz plus its
+# .sha256 sidecar as workflow artifacts so they can be downloaded from
+# the Actions run page.
+#
+# On tag pushes (v*), also publishes a GitHub Release for the tag with the
+# tarball and its .sha256 sidecar attached as assets. If a release for the
+# tag already exists (e.g. created manually without assets), the assets are
+# attached in place instead of creating a duplicate.
+#
+# The internal Forgejo instance keeps its own workflow in
+# .forgejo/workflows/build.yml, which publishes the release there via
+# scripts/publish_release.sh.
 
 on:
   push:
@@ -9,7 +20,7 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-permissions: 
+permissions:
   contents: write
 
 concurrency:
@@ -31,6 +42,9 @@ jobs:
 
       - name: Resolve SDK
         id: sdk
+        # setup-dotnet wants a bare major.minor (e.g. 10.0), not the
+        # net10.0 TFM: read the TFM from the project and strip the
+        # leading "net".
         run: echo "version=$(grep -m1 TargetFramework src/ForgejoMcp/ForgejoMcp.csproj | sed -E 's/.*<TargetFramework>([^<]+)<.*/\1/' | sed -E 's/^net//')" >> "$GITHUB_OUTPUT"
 
       - name: Setup .NET
@@ -47,18 +61,40 @@ jobs:
           echo "--- sha256 sidecar ---"
           cat dist/*.sha256
 
-      - name: Publish Forgejo release (tag pushes only)
+      - name: Upload dist artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: forgejo-mcp-server-package
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub release (tag pushes only)
         if: startsWith(github.ref, 'refs/tags/')
         env:
-          # Używamy wbudowanego tokena kontekstowego github.token
-          FORGEJO_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          GITHUB_REF: ${{ github.ref }}
+          # Uses the built-in github.token context token (contents: write).
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          export RELEASE_TAG="${RELEASE_TAG:-${GITHUB_REF#refs/tags/}}"
-          : "${RELEASE_TAG?this step only runs on tag pushes; no tag name found}"
-          bash scripts/publish_release.sh
+          TAG="${GITHUB_REF_NAME}"
+          TARBALL="$(ls dist/*.tar.gz | head -n1)"
+          NOTES="Self-contained linux-x64 package: bundles the .NET runtime, so the target machine needs no .NET install.
 
-      - name: List dist artifacts
-        run: ls -la dist/
+Verify:
+    sha256sum -c $(basename "$TARBALL").sha256
+
+Install:
+    tar -xzf $(basename "$TARBALL")
+    cd $(basename "${TARBALL%.tar.gz}")
+    bash install.sh"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - attaching assets in place."
+            gh release upload "$TAG" "$TARBALL" "$TARBALL.sha256" --clobber
+          else
+            gh release create "$TAG" \
+              --title "$TAG" \
+              --notes "$NOTES" \
+              "$TARBALL" "$TARBALL.sha256"
+          fi
+          gh release view "$TAG"
