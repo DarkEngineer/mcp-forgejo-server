@@ -8,7 +8,7 @@ The server exposes Forgejo operations as MCP **tools** and **resources**, so
 any MCP client (e.g. IDE agents, Hermes) can drive a Forgejo instance via
 simple text prompts.
 
-Current release: **v3.1.1** — 31 named tools, 198 tests, self-contained
+Current release: **v3.1.1** — 33 named tools, 209 tests, self-contained
 `linux-x64` release packages.
 
 The repository also serves as a **template** for building your own MCP servers
@@ -167,6 +167,8 @@ The server speaks MCP v2024-11-05 over **stdio** (line-delimited, JSON-RPC
 | `get_branch`               | Branch metadata (HEAD, protection)       |
 | `list_labels`              | List labels of a repo                    |
 | `create_label`             | Create a label                           |
+| `update_label`             | Rename / recolor / re-describe a label (by id or name; sparse fields) — v3.2 |
+| `delete_label`             | Delete a label (by id or name; unknown name → `label_not_found`) — v3.2 |
 | `list_milestones`          | List milestones of a repo                |
 | `get_milestone`            | Get one milestone (by global id)         |
 | `create_milestone`         | Create a milestone                       |
@@ -179,9 +181,16 @@ The server speaks MCP v2024-11-05 over **stdio** (line-delimited, JSON-RPC
 | `edit_file`                | Create or update a file (`git_sha` preconditions) |
 | `delete_file`              | Delete a file (with message, optional sha) |
 
-**Label contract (`create_issue.labels`).** Accepts **names or ids**:
+**Label contract (label addressing).** `create_issue.labels`,
+`update_label.label` and `delete_label.label` all accept **names or ids**:
 numeric strings are passed through as label ids; anything else is resolved
-via `list_labels`. Unknown names → typed `label_not_found` error.
+via `list_labels`. Unknown names → typed `label_not_found` error (no
+mutation is attempted). `update_label` sends a sparse PATCH body — only the
+supplied `label_name` / `color` / `description` fields change — and requires
+at least one of them (typed `no_fields` error otherwise).
+`delete_label` note: the acceptance instance's DELETE is idempotent (204
+even for an unknown id), so the typed not-found path is the name→id
+resolution above, not a 404 from the API.
 
 **Milestone identifier (cross-tool convention).** All milestone-touching
 tools — `create_issue.milestone`, `update_issue.milestone_id`,

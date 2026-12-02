@@ -475,6 +475,124 @@ public sealed class ForgejoMcpToolSurface
         }, cancellationToken);
 
     /// <summary>
+    /// Updates a repository label — rename, recolor and/or re-describe
+    /// (backing: <c>PATCH /repos/{owner}/{name}/labels/{labelId}</c>, the
+    /// sparse <c>EditLabelOption</c> body). The label is addressed by id or
+    /// by name: names are resolved to ids via <c>list_labels</c> first —
+    /// the same name→id contract as <c>create_issue</c> — and an unknown
+    /// name fails early with <c>label_not_found</c> (no HTTP PATCH is made).
+    /// At least one of <c>label_name</c> / <c>color</c> / <c>description</c>
+    /// must be present; a zero-field update is rejected with
+    /// <c>no_fields</c> before any HTTP call.
+    /// </summary>
+    [McpServerTool(Name = "update_label", Destructive = true, Idempotent = false, OpenWorld = true, ReadOnly = false)]
+    [Description("Updates a repository label (PATCH /repos/{o}/{n}/labels/{id}). `label` is the target: a label id (integer) or a label name — names are resolved via list_labels, and an unknown name fails early with code `label_not_found` (same name→id contract as create_issue). Set at least one of `label_name` (rename), `color` (#rrggbb hex) and `description`; a call with none of them is rejected with code `no_fields` before any HTTP call. Only the supplied fields change — the sparse body carries nothing else. Returns the updated label object (id, name, color, description). Errors: `label_not_found` / `no_fields` (invalid_request, no HTTP made), `not_found` (404) when the repo or label id is missing. Verified against the acceptance instance 2026-11-25 (route + wire via its swagger: PATCH /repos/{o}/{n}/labels/{id}, integer id path parameter).")]
+    public async Task<string> UpdateLabel(
+        [Description("Repository owner.")] string owner,
+        [Description("Repository name.")] string name,
+        [Description("The label to update: a label id (integer) or a label name; names are resolved via list_labels (unknown name → `label_not_found`).")] string label,
+        [Description("New label name (rename; optional).")] string? label_name = null,
+        [Description("New label color in #rrggbb hex (optional).")] string? color = null,
+        [Description("New label description (optional).")] string? description = null,
+        CancellationToken cancellationToken = default)
+        => await CallAsync(async () =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(owner, nameof(owner));
+            ArgumentException.ThrowIfNullOrWhiteSpace(name, nameof(name));
+            ArgumentException.ThrowIfNullOrWhiteSpace(label, nameof(label));
+
+            // A zero-field update is invalid no matter which label was
+            // addressed — reject before the name→id resolution so no HTTP
+            // call (not even the list) is made. The client repeats this
+            // check as a backstop for direct callers.
+            if (string.IsNullOrWhiteSpace(label_name)
+                && string.IsNullOrWhiteSpace(color)
+                && string.IsNullOrWhiteSpace(description))
+            {
+                throw new ArgumentException(
+                    "no_fields: provide at least one of label_name, color, description (a zero-field update is not allowed).",
+                    nameof(label));
+            }
+
+            // Name→id resolution (same contract as create_issue): a bare
+            // integer string is an id; anything else is looked up by name.
+            long labelId;
+            if (long.TryParse(label, out var asId) && asId > 0)
+            {
+                labelId = asId;
+            }
+            else
+            {
+                var known = await _client.ListLabelsAsync(owner, name, cancellationToken).ConfigureAwait(false);
+                var byName = known
+                    .Where(l => l is not null && l!.Name is not null)
+                    .ToDictionary(l => l!.Name!, l => l!.Id, StringComparer.Ordinal);
+                if (!byName.TryGetValue(label, out labelId))
+                {
+                    // Machine-detectable code so an agent can branch on it.
+                    throw new ArgumentException(
+                        "label_not_found: label '" + label + "' does not exist on " +
+                        owner + "/" + name + ". Call list_labels first to see the available names and ids.",
+                        nameof(label));
+                }
+            }
+
+            return await _client.UpdateLabelAsync(owner, name, labelId,
+                new UpdateLabelRequest
+                {
+                    Name = label_name,
+                    Color = color,
+                    Description = description,
+                }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>
+    /// Deletes a repository label (backing:
+    /// <c>DELETE /repos/{owner}/{name}/labels/{labelId}</c> → 204). The
+    /// label is addressed by id or by name (names resolve via
+    /// <c>list_labels</c>; unknown names fail with <c>label_not_found</c>
+    /// before any HTTP call — the typed not-found path). The acceptance
+    /// instance answers 204 even for unknown numeric ids (idempotent
+    /// delete), so name-based addressing is the documented, typed path.
+    /// </summary>
+    [McpServerTool(Name = "delete_label", Destructive = true, Idempotent = true, OpenWorld = true, ReadOnly = false)]
+    [Description("Deletes a repository label (DELETE /repos/{o}/{n}/labels/{id} → 204). `label` is the target: a label id (integer) or a label name — names are resolved via list_labels, and an unknown name fails early with code `label_not_found` (no HTTP DELETE is made). Idempotent per the issue #39 contract: the typed not-found answer for an unknown label is `label_not_found`, not an unhandled exception. On success returns `{ok:true, deleted:<the address used>}`. Errors: `label_not_found` (invalid_request, no HTTP made), `not_found` (404) when the repo is missing. Verified against the acceptance instance 2026-11-25 (its swagger: DELETE /repos/{o}/{n}/labels/{id}, integer id path parameter; the instance answers 204 — idempotently — even for unknown ids).")]
+    public async Task<string> DeleteLabel(
+        [Description("Repository owner.")] string owner,
+        [Description("Repository name.")] string name,
+        [Description("The label to delete: a label id (integer) or a label name; names are resolved via list_labels (unknown name → `label_not_found`).")] string label,
+        CancellationToken cancellationToken = default)
+        => await CallAsync(async () =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(owner, nameof(owner));
+            ArgumentException.ThrowIfNullOrWhiteSpace(name, nameof(name));
+            ArgumentException.ThrowIfNullOrWhiteSpace(label, nameof(label));
+
+            long labelId;
+            if (long.TryParse(label, out var asId) && asId > 0)
+            {
+                labelId = asId;
+            }
+            else
+            {
+                var known = await _client.ListLabelsAsync(owner, name, cancellationToken).ConfigureAwait(false);
+                var byName = known
+                    .Where(l => l is not null && l!.Name is not null)
+                    .ToDictionary(l => l!.Name!, l => l!.Id, StringComparer.Ordinal);
+                if (!byName.TryGetValue(label, out labelId))
+                {
+                    throw new ArgumentException(
+                        "label_not_found: label '" + label + "' does not exist on " +
+                        owner + "/" + name + ". Call list_labels first to see the available names and ids.",
+                        nameof(label));
+                }
+            }
+
+            await _client.DeleteLabelAsync(owner, name, labelId, cancellationToken).ConfigureAwait(false);
+            return new { ok = true, deleted = label };
+        }, cancellationToken);
+
+    /// <summary>
     /// Updates an issue in a repository (backing:
     /// <c>PATCH /repos/{owner}/{name}/issues/{index}</c>).
     /// <em>PATCH</em> — not POST, not PUT: the acceptance instance rejects
