@@ -1,7 +1,8 @@
 name: Build & Publish
 
-# Tworzy pakiet przy każdym pushu do main.
-# Dla tagów v* (np. v1.0.0) tworzy wydanie (Release) w Forgejo i dodaje plik tar.gz wraz z .sha256.
+# Builds the self-contained Linux package on every push to main.
+# For v* tags (e.g. v1.0.0) it creates a release on Forgejo and attaches
+# the tar.gz file together with its .sha256 sidecar.
 
 on:
   push:
@@ -47,7 +48,7 @@ jobs:
       - name: Publish Forgejo release (tag pushes only)
         if: startsWith(github.ref, 'refs/tags/')
         env:
-          # Używamy wbudowanego tokena kontekstowego github.token
+          # Uses the built-in github.token context token.
           FORGEJO_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           GITHUB_REF: ${{ github.ref }}
