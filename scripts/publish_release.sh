@@ -26,6 +26,32 @@ API="${FORGEJO_API_URL%/}"
 # FIXED: use the real $FORGEJO_TOKEN variable instead of the masked "***" literal
 AUTH="Authorization: token ${FORGEJO_TOKEN}"
 REPO_API="$API/repos/$REPO"
+# --- TLS: the host CA is not in the runner image's system store -------------
+# $CA_CERTS is a repo Actions variable (Settings -> Actions -> Variables)
+# holding the PEM CA certificate. curl(60) without it. Write the PEM to a
+# temp file and point curl at it via CURL_CA_BUNDLE; if the variable holds a
+# path instead, use it directly.
+if [ -n "${CA_CERTS:-}" ]; then
+  case "$CA_CERTS" in
+    *"-----BEGIN CERTIFICATE-----"*)
+      CA_FILE="$(mktemp)"
+      printf '%s\n' "$CA_CERTS" > "$CA_FILE"
+      chmod 600 "$CA_FILE"
+      export CURL_CA_BUNDLE="$CA_FILE"
+      trap 'rm -f "$CA_FILE"' EXIT
+      echo "=== using CA_CERTS variable (PEM) as curl CA bundle" >&2
+      ;;
+    /*)
+      export CURL_CA_BUNDLE="$CA_CERTS"
+      echo "=== using CA_CERTS path: $CA_CERTS" >&2
+      ;;
+    *)
+      echo "publish_release.sh: CA_CERTS set but neither PEM content nor a path - ignoring" >&2
+      ;;
+  esac
+else
+  echo "publish_release.sh: WARNING: CA_CERTS not set; curl will use the system CA store" >&2
+fi
 
 TARBALL="$(ls dist/*.tar.gz 2>/dev/null | head -n1 || true)"
 [ -n "$TARBALL" ] || { echo "publish_release.sh: no dist/*.tar.gz; run scripts/package.sh first" >&2; exit 1; }
