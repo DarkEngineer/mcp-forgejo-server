@@ -8,7 +8,7 @@ The server exposes Forgejo operations as MCP **tools** and **resources**, so
 any MCP client (e.g. IDE agents, Hermes) can drive a Forgejo instance via
 simple text prompts.
 
-Current release: **v3.1.2** — 35 named tools, 258 tests, self-contained
+Current release: **v3.1.2** — 36 named tools, 281 tests, self-contained
 `linux-x64` release packages.
 
 The repository also serves as a **template** for building your own MCP servers
@@ -175,6 +175,7 @@ The server speaks MCP v2024-11-05 over **stdio** (line-delimited, JSON-RPC
 | `get_milestone`            | Get one milestone (by global id)         |
 | `create_milestone`         | Create a milestone                       |
 | `list_releases`            | List releases; per-release metadata + assets |
+| `create_release`           | Create a release + upload local-file assets (typed `tag_already_exists` / `no_permission`; per-asset `upload_failed`) — v3.2 |
 | `search_repos`             | Search repos instance-wide (cross-org; `list_repos` is user-scoped) — v3.2 |
 | `search_code`              | Search code (`search_disabled` on instances without the code index) — v3.2 |
 | `get_file`                 | Raw file content at a ref                |
@@ -231,6 +232,19 @@ the instance answers an unknown ref with a bare HTTP 500),
 existing HEAD sha so the caller can decide whether to reuse it), and
 `name_invalid` (the branch name violates the git check-ref-format rules;
 zero HTTP calls are made).
+`create_release` adds three more: `tag_already_exists` (the tag already
+has a release — one release per tag; this instance's 409 body misleadingly
+reads "Release has no Tag", so the status code is the signal),
+`no_permission` (the token lacks write permission on the repository —
+scoped to the release tools, so every other tool's 403 mapping is
+unchanged), and per-asset `upload_failed` — a failing attachment upload
+never aborts the created release; it is reported in the result's
+`asset_errors[]` (with the input path) while successful uploads land in
+`assets[]`. Assets are local files on the MCP server's machine, read and
+validated BEFORE the release is created (a missing path fails with
+`invalid_request` and zero releases); the content type is derived from
+the file extension and the bytes travel binary-safe (verified by a
+byte-for-byte download round-trip in the live acceptance).
 
 ## Notes
 
