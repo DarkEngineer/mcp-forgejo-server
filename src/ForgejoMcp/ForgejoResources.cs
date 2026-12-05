@@ -189,3 +189,111 @@ public sealed class ForgejoInstanceResource : McpServerResource
         return new ValueTask<ReadResourceResult>(result);
     }
 }
+
+/// <summary>
+/// MCP resource exposed at <c>forgejo://capabilities</c>: instance feature
+/// availability, probed once at server startup (issue #61). Reading it makes
+/// NO network call — it serialises the startup probe snapshot, so agents can
+/// plan around features this build does not serve (e.g. code search) BEFORE
+/// picking tools, instead of discovering the gap mid-task via a typed error.
+/// </summary>
+/// <remarks>
+/// Document shape (snake_case):
+/// <code>
+/// {
+///   "probed_at": "2026-12-05T13:20:00Z",
+///   "capabilities": {
+///     "code_search": {
+///       "state": "disabled",              // available | disabled | unknown
+///       "probe": { "route": "/repos/search/code", "status": 404 },
+///       "hint": "…planning guidance / evidence…"
+///     }
+///   }
+/// }
+/// </code>
+/// <c>state</c> is fail-open: a probe that could not conclude (5xx,
+/// transport failure) reports <c>unknown</c>, never <c>disabled</c>. The
+/// runtime <c>search_disabled</c> error remains the backstop — the snapshot
+/// is per-process and a capability can change without a server restart.
+/// </remarks>
+public sealed class ForgejoCapabilitiesResource : McpServerResource
+{
+    private const string Template = "capabilities";
+
+    private readonly CapabilitiesReport _report;
+
+    public ForgejoCapabilitiesResource(CapabilitiesReport report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        _report = report;
+    }
+
+    public override ResourceTemplate ProtocolResourceTemplate => new()
+    {
+        Name = "capabilities",
+        Title = "Forgejo instance capabilities",
+        UriTemplate = Template,
+        MimeType = "application/json",
+        Description =
+            "Feature availability on the configured Forgejo instance, probed once at server " +
+            "startup: per-capability state (available/disabled/unknown) plus the probe evidence " +
+            "(route, HTTP status) and a planning hint. Read this before planning around tools " +
+            "whose backing route this build may not serve (e.g. search_code / code_search). " +
+            "No network call is made on read — the snapshot is from startup.",
+    };
+
+    public override IReadOnlyList<object> Metadata { get; }
+        = new object[] { "forgejo", "capabilities" };
+
+    public override bool IsMatch(string uri)
+    {
+        if (string.IsNullOrEmpty(uri))
+            return false;
+        var u = uri;
+        if (u.StartsWith("forgejo://", StringComparison.OrdinalIgnoreCase))
+            u = u["forgejo://".Length..];
+        return string.Equals(u, Template, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public override ValueTask<ReadResourceResult> ReadAsync(
+        RequestContext<ReadResourceRequestParams> request,
+        CancellationToken cancellationToken)
+    {
+        var result = new ReadResourceResult
+        {
+            Contents = new List<ResourceContents>
+            {
+                new TextResourceContents
+                {
+                    Uri = request.Params?.Uri ?? "forgejo://capabilities",
+                    MimeType = "application/json",
+                    Text = BuildPayload(_report),
+                },
+            },
+        };
+        return new ValueTask<ReadResourceResult>(result);
+    }
+
+    /// <summary>
+    /// Serialises the report to the resource's JSON document. Internal +
+    /// static so tests can assert the exact shape without an MCP
+    /// <c>RequestContext</c>. snake_case keys: <c>probed_at</c>,
+    /// <c>capabilities.{key}.state</c>, <c>.probe.{route,status}</c>,
+    /// <c>.hint</c> (null values omitted).
+    /// </summary>
+    internal static string BuildPayload(CapabilitiesReport report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        var capabilities = new Dictionary<string, object>();
+        foreach (var p in report.Probes)
+        {
+            capabilities[p.Capability] = new
+            {
+                state = p.State.ToString().ToLowerInvariant(),
+                probe = new { route = p.Route, status = p.Status },
+                hint = p.Detail,
+            };
+        }
+        return ForgejoJson.ToJson(new { probed_at = report.ProbedAt, capabilities });
+    }
+}

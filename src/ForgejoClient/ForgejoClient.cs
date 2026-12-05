@@ -1730,6 +1730,99 @@ public sealed class ForgejoClient : IDisposable
     }
 
     // ------------------------------------------------------------------
+    // Capability probes (issue #61): startup detection of instance
+    // features that this Forgejo build may not serve at all.
+    //
+    // Motivation: `search_code` only reveals a missing code-search
+    // endpoint when it is CALLED (typed `search_disabled` error) — an
+    // agent discovers the gap mid-task, after having spent a call and
+    // possibly having planned around the wrong tool. The probe runs
+    // once per process at startup (Program.cs) and feeds the
+    // `forgejo://capabilities` MCP resource, so clients can read the
+    // state BEFORE tool selection.
+    //
+    // Fail-open contract: the probe never throws on failure (only
+    // genuine cancellation propagates) and never blocks startup — an
+    // unexpected status or transport failure reports `unknown`, never
+    // `disabled`, so infra flakiness is not misreported as a missing
+    // capability. The runtime `search_disabled` error stays the
+    // backstop (the capability can change without a server restart).
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// Route probed for the code-search capability — the same route the
+    /// <c>search_code</c> tool uses, so the probe cannot diverge from
+    /// the tool's actual capability check.
+    /// </summary>
+    public const string CodeSearchRoute = "/repos/search/code";
+
+    /// <summary>
+    /// Probes every known instance capability and snapshots the results.
+    /// One cheap GET per capability; called once at server startup.
+    /// </summary>
+    /// <remarks>
+    /// Fail-open by contract: probe failures are reported as
+    /// <see cref="CapabilityState.Unknown"/>, never thrown (genuine
+    /// <see cref="OperationCanceledException"/> aside), so a flaky or
+    /// unreachable instance cannot block server startup.
+    /// </remarks>
+    public async Task<CapabilitiesReport> ProbeCapabilitiesAsync(CancellationToken ct = default)
+    {
+        var probes = new List<CapabilityProbeResult>
+        {
+            await ProbeCodeSearchAsync(ct).ConfigureAwait(false),
+        };
+        return new CapabilitiesReport(DateTimeOffset.UtcNow, probes);
+    }
+
+    /// <summary>
+    /// Probes <see cref="CodeSearchRoute"/>: 2xx →
+    /// <see cref="CapabilityState.Available"/>; 403/404/405 →
+    /// <see cref="CapabilityState.Disabled"/>; anything else (5xx,
+    /// transport failure, unexpected body) →
+    /// <see cref="CapabilityState.Unknown"/> (fail-open).
+    /// </summary>
+    private async Task<CapabilityProbeResult> ProbeCodeSearchAsync(CancellationToken ct)
+    {
+        try
+        {
+            // Same route + pipeline as the search_code tool. limit=1 keeps
+            // the probe cheap; the body is discarded — only the status
+            // class matters.
+            await SendSearchAsync<JsonNode>(
+                    CodeSearchRoute, "q=capability-probe&limit=1", 1, 1, ct)
+                .ConfigureAwait(false);
+            return new CapabilityProbeResult(
+                "code_search", CapabilityState.Available, CodeSearchRoute, null,
+                "route served (HTTP 2xx)");
+        }
+        catch (SearchDisabledException e) when (e.StatusCode is 403 or 404 or 405)
+        {
+            // SendSearchAsync already typed 403/404 as SearchDisabled —
+            // the same class of failure the runtime `search_disabled`
+            // error reports. (Not a ForgejoException: it derives from
+            // Exception directly, hence its own catch.)
+            return new CapabilityProbeResult(
+                "code_search", CapabilityState.Disabled, CodeSearchRoute, e.StatusCode, e.Message);
+        }
+        catch (ForgejoException e) when (e.StatusCode is 403 or 404 or 405)
+        {
+            // 405 (route exists, GET barred) lands here as a plain
+            // ForgejoException. Either way: not served on this build.
+            return new CapabilityProbeResult(
+                "code_search", CapabilityState.Disabled, CodeSearchRoute, e.StatusCode, e.Message);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // 5xx, transport failure, unexpected body shape: fail open —
+            // report unknown with the evidence, never claim "disabled".
+            return new CapabilityProbeResult(
+                "code_search", CapabilityState.Unknown, CodeSearchRoute,
+                (e as ForgejoException)?.StatusCode, e.Message);
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Wire / retry / error pipeline
     // ---------------------------------------------------------------------------
 
