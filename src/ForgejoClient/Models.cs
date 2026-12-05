@@ -474,6 +474,130 @@ public sealed record ReleaseAsset
     public long? Size { get; init; }
 }
 
+/// <summary>
+/// Mutation payload for <see cref="ForgejoClient.CreateReleaseAsync"/>
+/// (issue #40). Maps to the <c>CreateReleaseOption</c> body of
+/// <c>POST /repos/{o}/{n}/releases</c>: only <see cref="TagName"/> is
+/// required; the rest are sent only when supplied (sparse wire).
+/// <see cref="Draft"/> + <see cref="Prerelease"/> together are NOT
+/// rejected client-side — the acceptance instance allows the combo
+/// (verified live 2026-12-05, 201) and a stricter build's 422 passes
+/// through typed, per the issue's contract.
+/// </summary>
+public sealed record CreateReleaseRequest
+{
+    /// <summary>Tag the release points at (required). The server creates the tag from <see cref="TargetCommitish"/> when it does not exist yet.</summary>
+    public string TagName { get; init; } = null!;
+
+    /// <summary>Display name (defaults to the tag on the web UI).</summary>
+    public string? Name { get; init; }
+
+    /// <summary>Markdown release notes.</summary>
+    public string? Body { get; init; }
+
+    /// <summary>True for a draft (not yet public). Sent only when non-null.</summary>
+    public bool? Draft { get; init; }
+
+    /// <summary>True for a pre-release. Sent only when non-null.</summary>
+    public bool? Prerelease { get; init; }
+
+    /// <summary>Branch/tag/commit the tag is created from when it does not exist (default: the repository default branch).</summary>
+    public string? TargetCommitish { get; init; }
+}
+
+/// <summary>
+/// One attachment to upload to a release (issue #40): the raw bytes plus
+/// the wire metadata. Built by the MCP surface from a local file (the
+/// client stays free of local-file I/O); uploaded via the multipart
+/// <c>POST /repos/{o}/{n}/releases/{id}/assets</c> route — NOT a PUT to
+/// the <c>upload_url</c> the response advertises (verified live
+/// 2026-12-05: on this instance <c>upload_url</c> points at the same
+/// assets collection, and the wire contract is a multipart POST with an
+/// <c>attachment</c> file part).
+/// </summary>
+public sealed record ReleaseAssetSpec
+{
+    /// <summary>File name as it appears on the wire (part filename; also the server's default display name).</summary>
+    public string FileName { get; init; } = null!;
+
+    /// <summary>Raw attachment bytes (binary-safe; sent as-is).</summary>
+    public byte[] Bytes { get; init; } = [];
+
+    /// <summary>MIME content type (from the file extension); defaults to <c>application/octet-stream</c> when null.</summary>
+    public string? ContentType { get; init; }
+
+    /// <summary>Display-name override (the wire's <c>name</c> query parameter); null keeps the server's filename fallback.</summary>
+    public string? DisplayName { get; init; }
+}
+
+/// <summary>
+/// One successfully uploaded release attachment — the projection of the
+/// multipart upload response (<c>POST /repos/{o}/{n}/releases/{id}/assets</c>
+/// → <c>{id, name, size, download_count, uuid, browser_download_url,
+/// type, created_at}</c>; verified live 2026-12-05). Distinct from the
+/// read-side <see cref="ReleaseAsset"/> because the upload response's
+/// download URL field is <c>browser_download_url</c>, not <c>url</c>.
+/// </summary>
+public sealed record ReleaseAssetUpload
+{
+    /// <summary>Attachment id.</summary>
+    public long Id { get; init; }
+
+    /// <summary>Display name.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>Size in bytes.</summary>
+    public long? Size { get; init; }
+
+    /// <summary>Download counter (0 for a fresh upload).</summary>
+    public long? DownloadCount { get; init; }
+
+    /// <summary>Attachment UUID (the instance stores attachments under <c>/attachments/{uuid}</c>).</summary>
+    public string? Uuid { get; init; }
+
+    /// <summary>Direct download URL.</summary>
+    public string? BrowserDownloadUrl { get; init; }
+
+    /// <summary>Asset type as reported by the instance (e.g. <c>attachment</c>).</summary>
+    public string? Type { get; init; }
+}
+
+/// <summary>
+/// Per-asset upload failure entry for <see cref="CreateReleaseResult"/>
+/// (issue #40): a failing upload does NOT abort the release — it is
+/// reported here with the typed code <c>upload_failed</c> while the
+/// successful uploads land in <see cref="CreateReleaseResult.Assets"/>.
+/// </summary>
+public sealed record AssetUploadError
+{
+    /// <summary>The asset path as the caller supplied it (maps the failure back to the input).</summary>
+    public string Path { get; init; } = null!;
+
+    /// <summary>Machine-readable failure code — always <c>upload_failed</c> for this envelope.</summary>
+    public string Code { get; init; } = "upload_failed";
+
+    /// <summary>Human-readable failure reason (includes the HTTP status / server body when known).</summary>
+    public string Message { get; init; } = null!;
+}
+
+/// <summary>
+/// Composite result of <c>create_release</c> with optional assets
+/// (issue #40): the created release document, the successfully uploaded
+/// attachments, and the per-asset failures (which never abort the
+/// release — the caller decides whether to retry an upload).
+/// </summary>
+public sealed record CreateReleaseResult
+{
+    /// <summary>The created release (same shape as a <c>list_releases</c> entry).</summary>
+    public Release Release { get; init; } = null!;
+
+    /// <summary>Successfully uploaded attachments (empty when no assets were requested).</summary>
+    public IReadOnlyList<ReleaseAssetUpload> Assets { get; init; } = [];
+
+    /// <summary>Per-asset upload failures (code <c>upload_failed</c>); empty when every upload succeeded.</summary>
+    public IReadOnlyList<AssetUploadError> AssetErrors { get; init; } = [];
+}
+
 /// <summary>One entry in a repository file tree (<c>GET /repos/{o}/{n}/contents/{path}</c>).</summary>
 public sealed record ContentEntry
 {

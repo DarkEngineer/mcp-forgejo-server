@@ -359,6 +359,120 @@ public sealed class ForgejoMcpToolSurface
             new Page { Number = page, Size = limit ?? 30 }, cancellationToken), cancellationToken);
 
     /// <summary>
+    /// Creates a repository release and optionally uploads local files as
+    /// attachment assets (backing: <c>POST /repos/{o}/{n}/releases</c> +
+    /// multipart <c>POST /repos/{o}/{n}/releases/{id}/assets</c>; issue #40).
+    /// </summary>
+    [McpServerTool(Name = "create_release", Destructive = true, Idempotent = false, OpenWorld = true, ReadOnly = false)]
+    [Description("Creates a repository release (POST /repos/{o}/{n}/releases) and optionally uploads local files as attachment assets (multipart POST /repos/{o}/{n}/releases/{id}/assets). `tag_name` is required; when the tag does not exist yet the server creates it from `target_commitish` (default: the repository default branch). `draft`/`prerelease` are pass-through — the draft+prerelease combo is allowed on this instance (verified live); a stricter build's 422 passes through as `http_422`. A tag that already HAS a release → typed `tag_already_exists` (this instance words the 409 \"Release has no Tag\" — misleading; the status code is the signal). A token without write permission → typed `no_permission`. Assets: every path must exist on the MCP server's machine and is read+validated BEFORE the release is created (a bad path → `invalid_request`, zero releases); uploads are binary-safe with the content type derived from the file extension; a failing upload does NOT abort the release — it is reported per asset in `asset_errors` (code `upload_failed`) while successes land in `assets`. Returns `{release, assets[], asset_errors[]}`.")]
+    public async Task<string> CreateRelease(
+        [Description("Repository owner.")] string owner,
+        [Description("Repository name.")] string name,
+        [Description("Tag name for the release (e.g. `v1.2.3`). Required. A tag that already has a release fails with the typed `tag_already_exists`.")] string tag_name,
+        [Description("Display name for the release (defaults to the tag on the web UI). Optional.")] string? release_name = null,
+        [Description("Markdown release notes. Optional.")] string? body = null,
+        [Description("Create as draft (not yet public). Pass-through — never rejected client-side. Optional.")] bool? draft = null,
+        [Description("Mark as pre-release. Pass-through — the draft+prerelease combo is allowed on this instance. Optional.")] bool? prerelease = null,
+        [Description("Branch/tag/commit the tag is created from when it does not exist yet (default: the repository default branch). Optional.")] string? target_commitish = null,
+        [Description("Local file paths to upload as release attachments (on the MCP server's machine). Each is validated before the release is created; per-asset upload failures are reported in `asset_errors` without aborting the release. Optional.")] string[]? assets = null,
+        CancellationToken cancellationToken = default)
+        => await CallAsync(async () =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(owner, nameof(owner));
+            ArgumentException.ThrowIfNullOrWhiteSpace(name, nameof(name));
+            ArgumentException.ThrowIfNullOrWhiteSpace(tag_name, nameof(tag_name));
+
+            // Read + validate ALL asset files BEFORE creating the release:
+            // a typo'd path must fail with `invalid_request` and zero HTTP
+            // side effects, not leave a half-made release behind.
+            var specs = new List<(string RequestedPath, ReleaseAssetSpec Spec)>();
+            if (assets is { Length: > 0 })
+            {
+                foreach (var assetPath in assets)
+                {
+                    ArgumentException.ThrowIfNullOrWhiteSpace(assetPath);
+                    if (!File.Exists(assetPath))
+                        throw new ArgumentException(
+                            $"asset file not found: '{assetPath}' (paths are local to the MCP server's machine).", nameof(assets));
+                    var bytes = await File.ReadAllBytesAsync(assetPath, cancellationToken).ConfigureAwait(false);
+                    specs.Add((assetPath, new ReleaseAssetSpec
+                    {
+                        FileName = Path.GetFileName(assetPath),
+                        Bytes = bytes,
+                        ContentType = GuessContentType(assetPath),
+                    }));
+                }
+            }
+
+            var req = new CreateReleaseRequest
+            {
+                TagName = tag_name,
+                Name = release_name,
+                Body = body,
+                Draft = draft,
+                Prerelease = prerelease,
+                TargetCommitish = target_commitish,
+            };
+            var release = await _client.CreateReleaseAsync(owner, name, req, cancellationToken).ConfigureAwait(false);
+
+            // Per-asset uploads: a failing upload does NOT abort the release
+            // (issue #40 contract) — it lands in `asset_errors` with the
+            // typed code `upload_failed` while successes land in `assets`.
+            var uploaded = new List<ReleaseAssetUpload>();
+            var errors = new List<AssetUploadError>();
+            foreach (var (requestedPath, spec) in specs)
+            {
+                try
+                {
+                    uploaded.Add(await _client.UploadReleaseAssetAsync(owner, name, release.Id, spec, cancellationToken).ConfigureAwait(false));
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    errors.Add(new AssetUploadError
+                    {
+                        Path = requestedPath,
+                        Message = e.Message,
+                    });
+                }
+            }
+
+            return new CreateReleaseResult { Release = release, Assets = uploaded, AssetErrors = errors };
+        }, cancellationToken);
+
+    /// <summary>
+    /// Maps a file extension to a MIME content type for attachment uploads
+    /// (issue #40: "respects content-type from extension"). Unknown or
+    /// missing extensions default to <c>application/octet-stream</c>
+    /// (binary-safe — the bytes travel as-is either way).
+    /// </summary>
+    private static string GuessContentType(string fileName)
+    {
+        var ext = Path.GetExtension(fileName).ToLowerInvariant();
+        return ext switch
+        {
+            ".zip" => "application/zip",
+            ".gz" => "application/gzip",
+            ".tgz" => "application/gzip",
+            ".tar" => "application/x-tar",
+            ".xz" => "application/x-xz",
+            ".bz2" => "application/x-bzip2",
+            ".7z" => "application/x-7z-compressed",
+            ".txt" => "text/plain; charset=utf-8",
+            ".md" or ".markdown" => "text/markdown; charset=utf-8",
+            ".json" => "application/json",
+            ".yaml" or ".yml" => "application/yaml",
+            ".xml" => "application/xml",
+            ".csv" => "text/csv",
+            ".sha256" or ".sha512" or ".sig" or ".asc" => "text/plain; charset=utf-8",
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".pdf" => "application/pdf",
+            _ => "application/octet-stream",
+        };
+    }
+
+    /// <summary>
     /// Lists the contents of a repository directory (backing:
     /// <c>GET /repos/{owner}/{name}/contents/{path}</c>). The flat directory
     /// listing an agent needs to navigate a repo without guessing filenames.
@@ -1150,6 +1264,14 @@ public sealed class ForgejoMcpToolSurface
         catch (BranchNameInvalidException e)
         {
             return ErrorJson("name_invalid", e.Message);
+        }
+        catch (TagAlreadyExistsException e)
+        {
+            return ErrorJson("tag_already_exists", e.Message);
+        }
+        catch (NoPermissionException e)
+        {
+            return ErrorJson("no_permission", e.Message);
         }
         catch (ForgejoException e)
         {
