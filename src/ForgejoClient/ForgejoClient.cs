@@ -523,6 +523,251 @@ public sealed class ForgejoClient : IDisposable
         }
     }
 
+    // ------------------------------------------------------------------
+    // Repository creation / fork / settings (issue #41).
+    //
+    // Wire (verified live 2026-12-05 — git.home.internal 17.0.2+gitea-1.22.0):
+    // - Create: POST /user/repos (user route) or POST /orgs/{org}/repos
+    //   (org route) with the sparse CreateRepoOption body {name,
+    //   description?, private?, auto_init?, default_branch?, …} → 201 +
+    //   the full Repository document. Duplicate name → 409
+    //   {"message":"The repository with the same name already exists."}.
+    //   The instance accepts AND PRESERVES uppercase in names (201, case
+    //   kept) — the client-side charset check is a fail-fast courtesy,
+    //   not the server's rule.
+    // - Fork: POST /repos/{o}/{n}/forks with body {organization?} → 202 +
+    //   the forked Repository document (a synchronous response despite
+    //   the 202). Duplicate fork → 409 {"message":"repository is already
+    //   forked by user [uname: …, repo path: …, fork path: …]"} — the
+    //   fork path is parseable, so fork_exists can carry the fork's url.
+    //   The source's fork list: GET /repos/{o}/{n}/forks → array of
+    //   Repository documents (fork=true).
+    // - Settings: PATCH /repos/{o}/{n} with the sparse EditRepoOption
+    //   {name?, description?, private?, default_branch?, …} → 200 + the
+    //   updated Repository document. Rename collision → 422
+    //   {"message":"repository already exists [uname: …, name: …]"} —
+    //   other 422s pass through unmapped.
+    // - Delete (acceptance-script teardown only, not a tool):
+    //   DELETE /repos/{o}/{n} → 204.
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// Creates a repository — backing of <c>create_repo</c> (issue #41,
+    /// mutation). Route selection: a blank <paramref name="owner"/> (or
+    /// one matching the authenticated user's login, case-insensitively)
+    /// uses <c>POST /user/repos</c>; any other owner uses
+    /// <c>POST /orgs/{org}/repos</c> (the org must exist and the token
+    /// must be allowed to create there — a 403/404 passes through).
+    /// </summary>
+    /// <remarks>
+    /// Back: sparse <c>CreateRepoOption</c> body → 201 + Repository doc.
+    /// Duplicate name → <see cref="RepoExistsException"/> (typed
+    /// <c>repo_exists</c>). Name charset validation lives on the MCP
+    /// surface (fail-fast, zero HTTP); this method only enforces a
+    /// non-blank name.
+    /// </remarks>
+    public async Task<Repository> CreateRepositoryAsync(
+        string? owner, CreateRepoRequest req, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(req);
+        if (string.IsNullOrWhiteSpace(req.Name))
+            throw new ArgumentException("CreateRepoRequest.Name must not be empty.", nameof(req));
+
+        var route = "/user/repos";
+        if (!string.IsNullOrWhiteSpace(owner))
+        {
+            var login = await GetCurrentLoginAsync(ct).ConfigureAwait(false);
+            route = string.Equals(owner, login, StringComparison.OrdinalIgnoreCase)
+                ? "/user/repos"
+                : $"/orgs/{Uri.EscapeDataString(owner)}/repos";
+        }
+
+        // Sparse wire body: only the fields the caller supplied go out.
+        // `private`/`auto_init` are sent when explicitly set (a `false`
+        // is meaningful), the strings when non-blank.
+        var wire = new Dictionary<string, object?> { ["name"] = req.Name };
+        if (!string.IsNullOrWhiteSpace(req.Description))
+            wire["description"] = req.Description;
+        if (req.Private is { } privateFlag)
+            wire["private"] = privateFlag;
+        if (req.AutoInit is { } autoInit)
+            wire["auto_init"] = autoInit;
+        if (!string.IsNullOrWhiteSpace(req.DefaultBranch))
+            wire["default_branch"] = req.DefaultBranch;
+
+        try
+        {
+            return await SendAsync<Repository>(HttpMethod.Post, route, wire, ct).ConfigureAwait(false);
+        }
+        catch (ForgejoException e) when (e.StatusCode == 409)
+        {
+            throw new RepoExistsException(req.Name,
+                $"Repository '{owner ?? "self"}/{req.Name}' already exists (POST {route} -> 409: the instance says \"The repository with the same name already exists.\"). Pick another name.",
+                e.ResponseBody, e);
+        }
+    }
+
+    /// <summary>
+    /// Forks a repository — backing of <c>fork_repo</c> (issue #41,
+    /// mutation). A blank <paramref name="organization"/> forks to the
+    /// authenticated user; a non-blank one forks into that organization
+    /// (the token must be allowed to create repos there).
+    /// </summary>
+    /// <remarks>
+    /// Back: <c>POST /repos/{o}/{n}/forks</c> with <c>{organization?}</c>
+    /// → 202 + the forked Repository document (synchronous on this
+    /// instance despite the 202; verified live 2026-12-05). An existing
+    /// fork → <see cref="ForkExistsException"/> carrying the fork's path
+    /// (parsed from the 409 body) and, best effort, its browser url —
+    /// the typed <c>fork_exists</c> contract of issue #41 ("not a 409
+    /// crash").
+    /// </remarks>
+    public async Task<Repository> ForkRepositoryAsync(
+        string owner, string name, string? organization, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        // The instance expects a JSON object body — {} when forking to
+        // self (verified live), {"organization": …} when forking into an
+        // org.
+        var wire = new Dictionary<string, object?>();
+        if (!string.IsNullOrWhiteSpace(organization))
+            wire["organization"] = organization.Trim();
+
+        var source = $"{owner}/{name}";
+        try
+        {
+            return await SendAsync<Repository>(
+                HttpMethod.Post,
+                $"/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/forks",
+                wire, ct).ConfigureAwait(false);
+        }
+        catch (ForgejoException e) when (e.StatusCode == 409)
+        {
+            // fork_exists: extract the existing fork's path from the 409
+            // body ("… fork path: hermes-agent/x]") and resolve its
+            // browser url best-effort — a racing delete or a lookup
+            // hiccup must not mask the 409.
+            var forkPath = TryParseForkPath(e.ResponseBody) ?? TryParseForkPath(e.Message);
+            string? forkUrl = null;
+            if (forkPath is not null)
+            {
+                var parts = forkPath.Split('/', 2);
+                if (parts.Length == 2)
+                {
+                    try
+                    {
+                        // Use the fetched document's own html_url — never
+                        // reconstruct the domain by hand.
+                        forkUrl = (await SendAsync<Repository>(
+                            HttpMethod.Get,
+                            $"/repos/{Uri.EscapeDataString(parts[0])}/{Uri.EscapeDataString(parts[1])}",
+                            ct: ct).ConfigureAwait(false)).HtmlUrl;
+                    }
+                    catch (ForgejoException) { /* best effort — a racing delete or lookup hiccup must not mask the 409 */ }
+                }
+            }
+            var msg = forkPath is not null
+                ? $"Repository '{source}' is already forked as '{forkPath}'" +
+                  (forkUrl is not null ? $" ({forkUrl})" : string.Empty) +
+                  " — reuse the existing fork or delete it first. Server said: " + e.Message
+                : $"Repository '{source}' is already forked by this identity (HTTP 409), but the server body did not name the fork. Server said: " + e.Message;
+            throw new ForkExistsException(source, forkPath, forkUrl, msg, e.ResponseBody, e);
+        }
+    }
+
+    /// <summary>
+    /// Updates repository settings — backing of <c>update_repo</c>
+    /// (issue #41, mutation). Sparse: only the supplied fields go on the
+    /// wire; a zero-field call throws <see cref="ArgumentException"/>
+    /// (the surface's <c>no_fields</c> convention) before any HTTP call.
+    /// </summary>
+    /// <remarks>
+    /// Back: <c>PATCH /repos/{o}/{n}</c> with the sparse
+    /// <c>EditRepoOption</c> body → 200 + the updated Repository document.
+    /// A rename onto an existing name → 422
+    /// <c>{"message":"repository already exists [uname: …, name: …]"}</c>
+    /// → <see cref="NameTakenException"/> (typed <c>name_taken</c>);
+    /// any OTHER 422 (validation unrelated to the name) passes through
+    /// unmapped. <c>description</c> is sent when non-null (an empty
+    /// string clears it); <c>private</c> when explicitly set.
+    /// </remarks>
+    public async Task<Repository> UpdateRepositoryAsync(
+        string owner, string name, UpdateRepoRequest req, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(req);
+
+        var wire = new Dictionary<string, object?>();
+        if (!string.IsNullOrWhiteSpace(req.Name))
+            wire["name"] = req.Name;
+        if (req.Description is not null)
+            wire["description"] = req.Description;
+        if (req.Private is { } privateFlag)
+            wire["private"] = privateFlag;
+        if (!string.IsNullOrWhiteSpace(req.DefaultBranch))
+            wire["default_branch"] = req.DefaultBranch;
+        if (wire.Count == 0)
+        {
+            throw new ArgumentException(
+                "no_fields: provide at least one of name, description, private, default_branch (a zero-field update is not allowed).",
+                nameof(req));
+        }
+
+        try
+        {
+            return await SendAsync<Repository>(
+                HttpMethod.Patch,
+                $"/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}",
+                wire, ct).ConfigureAwait(false);
+        }
+        catch (ForgejoException e) when (e.StatusCode == 422
+            && e.ResponseBody?.Contains("repository already exists", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            throw new NameTakenException(req.Name ?? name,
+                $"Repository name '{req.Name ?? name}' is already taken under this owner (PATCH -> 422: {e.Message} server said: {e.ResponseBody}). Pick another name.",
+                e.ResponseBody, e);
+        }
+    }
+
+    /// <summary>
+    /// Resolves the authenticated user's login (<c>GET /user</c>) — used
+    /// by <see cref="CreateRepositoryAsync"/> to pick the user vs org
+    /// creation route (issue #41).
+    /// </summary>
+    private async Task<string> GetCurrentLoginAsync(CancellationToken ct)
+    {
+        var json = await SendAsyncCore(HttpMethod.Get, "/user", null, null, ct).ConfigureAwait(false);
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("login", out var el) && el.ValueKind == JsonValueKind.String)
+                return el.GetString() ?? string.Empty;
+        }
+        catch (JsonException) { /* fall through */ }
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// Extracts the fork path from the instance's 409 fork message
+    /// (<c>… fork path: hermes-agent/x]</c>; verified live 2026-12-05).
+    /// Returns <c>null</c> when the body does not carry one.
+    /// </summary>
+    private static string? TryParseForkPath(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return null;
+        var match = ForkPathRegex.Match(text);
+        return match.Success ? match.Groups[1].Value.Trim() : null;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex ForkPathRegex =
+        new(@"fork path:\s*([^\]\s,]+)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     /// <summary>
     /// Lists the contents of a directory (or the repository root) — backing
     /// of <c>list_file_tree</c>. Each entry carries name/type/path/sha/size.
