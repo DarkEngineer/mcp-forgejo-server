@@ -39,6 +39,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history + tags: scripts/release_notes.sh lists the commits
+          # since the previous tag in the release description (same notes as
+          # the Forgejo release, which publish_release.sh builds with the
+          # same script).
+          fetch-depth: 0
 
       - name: Resolve SDK
         id: sdk
@@ -75,26 +81,26 @@ jobs:
         env:
           # Uses the built-in github.token context token (contents: write).
           GH_TOKEN: ${{ github.token }}
-          # Release notes live in a YAML block scalar (not inside the run
-          # script): a multi-line shell string dedented to column 1 would
-          # terminate the `run: |` block scalar and break the workflow YAML.
-          RELEASE_NOTES: |
-            Self-contained linux-x64 package: bundles the .NET runtime, so the
-            target machine needs no .NET install.
-
-            Verify:  sha256sum -c forgejo-mcp-server-*.tar.gz.sha256
-            Install: tar -xzf forgejo-mcp-server-*.tar.gz && cd forgejo-mcp-server-* && bash install.sh
         run: |
           set -uo pipefail
           TAG="${GITHUB_REF_NAME}"
           TARBALL="$(ls dist/*.tar.gz | head -n1)"
+          # Release description: "What's changed" commit list since the
+          # previous tag + the package blurb — scripts/release_notes.sh,
+          # shared with the Forgejo publish path so both releases carry the
+          # same notes. Needs full history (checkout fetch-depth: 0 above).
+          NOTES_FILE="$(mktemp)"
+          bash scripts/release_notes.sh "$TAG" > "$NOTES_FILE"
+          echo "--- release description ---"
+          cat "$NOTES_FILE"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists - attaching assets in place."
             gh release upload "$TAG" "$TARBALL" "$TARBALL.sha256" --clobber
           else
             gh release create "$TAG" \
               --title "$TAG" \
-              --notes "$RELEASE_NOTES" \
+              --notes-file "$NOTES_FILE" \
               "$TARBALL" "$TARBALL.sha256"
           fi
+          rm -f "$NOTES_FILE"
           gh release view "$TAG"

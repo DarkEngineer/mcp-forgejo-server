@@ -86,27 +86,31 @@ fi
 rm -f "$EXISTS_JSON"
 
 # --- 1. Create the release --------------------------------------------------
+# Description: "What's changed" commit list since the previous tag + the
+# standard package blurb — scripts/release_notes.sh, shared with the GitHub
+# mirror's workflow so both releases carry the same notes. Needs the full
+# history + tags (the workflow checks out with fetch-depth: 0); on a shallow
+# clone the list is omitted and only the blurb is used.
+NOTES_FILE="$(mktemp)"
+if ! bash scripts/release_notes.sh "$TAG" > "$NOTES_FILE"; then
+  echo "release_notes.sh failed for $TAG" >&2
+  rm -f "$NOTES_FILE"
+  exit 1
+fi
+echo "=== release description ($(wc -l < "$NOTES_FILE") lines) ===" >&2
 BODY_FILE="$(mktemp)"
 python3 -c '
 import json, sys
-tag = sys.argv[1]
+tag, notes_file, out = sys.argv[1], sys.argv[2], sys.argv[3]
 body = {
     "tag_name": tag,
     "name": tag,
-    "body": (
-        "Built by Forgejo Actions.\n\n"
-        "Self-contained Linux package: bundles the .NET runtime, so the "
-        "target machine needs no .NET install.\n\n"
-        "Install:\n"
-        "    tar -xzf <package>.tar.gz\n"
-        "    cd <package>\n"
-        "    ./install.sh\n\n"
-        "SHA-256: see the .sha256 sidecar attachment."
-    ),
+    "body": open(notes_file).read(),
     "draft": False,
 }
-open(sys.argv[2], "w").write(json.dumps(body))
-' "$TAG" "$BODY_FILE"
+open(out, "w").write(json.dumps(body))
+' "$TAG" "$NOTES_FILE" "$BODY_FILE"
+rm -f "$NOTES_FILE"
 
 CREATE_JSON="$(mktemp)"
 CREATE_CODE="$(curl -sS -o "$CREATE_JSON" -w "%{http_code}" \

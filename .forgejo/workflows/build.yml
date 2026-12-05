@@ -26,6 +26,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history + tags: scripts/release_notes.sh lists the commits
+          # since the previous tag in the release description.
+          fetch-depth: 0
 
       - name: Resolve SDK
         id: sdk
