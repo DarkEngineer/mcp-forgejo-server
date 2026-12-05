@@ -129,6 +129,48 @@ public sealed class BranchExistsException : Exception
 }
 
 /// <summary>
+/// Thrown by <c>create_release</c> when the tag already has a release
+/// (HTTP 409). Mapped to the typed <c>tag_already_exists</c> error
+/// (issue #40). NOTE: the instance's 409 message reads "Release has no
+/// Tag" — a known misleading Gitea wording for this conflict; the
+/// status code is the reliable signal, and the exception message says
+/// so explicitly.
+/// </summary>
+public sealed class TagAlreadyExistsException : Exception
+{
+    /// <summary>The tag that already has a release.</summary>
+    public string Tag { get; }
+
+    /// <summary>The raw server body, for diagnostics.</summary>
+    public string? ServerBody { get; }
+
+    public TagAlreadyExistsException(string tag, string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        Tag = tag;
+        ServerBody = serverBody;
+    }
+}
+
+/// <summary>
+/// Thrown by the release tools when the instance answers 403 — the token
+/// lacks write permission on the repository. Mapped to the typed
+/// <c>no_permission</c> error (issue #40), scoped to the release tools so
+/// the 403 mapping of every other tool is unchanged.
+/// </summary>
+public sealed class NoPermissionException : Exception
+{
+    /// <summary>The raw server body, for diagnostics.</summary>
+    public string? ServerBody { get; }
+
+    public NoPermissionException(string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        ServerBody = serverBody;
+    }
+}
+
+/// <summary>
 /// Thrown by the <c>create_branch</c> surface when the branch name
 /// violates the client-side charset rules (git check-ref-format subset).
 /// Mapped to the typed <c>name_invalid</c> error with zero HTTP calls

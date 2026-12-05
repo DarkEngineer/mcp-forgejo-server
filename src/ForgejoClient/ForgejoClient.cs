@@ -390,6 +390,140 @@ public sealed class ForgejoClient : IDisposable
     }
 
     /// <summary>
+    /// Creates a repository release — backing of <c>create_release</c>
+    /// (issue #40, mutation). The tag is created server-side from
+    /// <c>target_commitish</c> (default: the default branch) when it does
+    /// not exist yet; a tag that already HAS a release conflicts.
+    /// </summary>
+    /// <remarks>
+    /// Back: <c>POST /repos/{o}/{n}/releases</c> with the sparse
+    /// <c>CreateReleaseOption</c> body <c>{tag_name, name?, body?,
+    /// draft?, prerelease?, target_commitish?}</c> → 201 + the release
+    /// document (verified live 2026-12-05). A duplicate tag answers
+    /// <c>409 {"message":"Release has no Tag"}</c> — misleading Gitea
+    /// wording for "this tag already has a release"; the STATUS CODE is
+    /// the reliable signal, and <see cref="TagAlreadyExistsException"/>
+    /// says so explicitly. <c>403</c> becomes
+    /// <see cref="NoPermissionException"/> (scoped to the release tools —
+    /// every other tool's 403 mapping is unchanged). The
+    /// draft+prerelease combo is passed through, never rejected
+    /// client-side (the instance allows it — verified live).
+    /// </remarks>
+    public async Task<Release> CreateReleaseAsync(
+        string owner, string name, CreateReleaseRequest req, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(req);
+        if (string.IsNullOrWhiteSpace(req.TagName))
+            throw new ArgumentException(
+                "CreateReleaseRequest.TagName must not be empty (the tag the release points at; the server creates it from target_commitish when it does not exist yet).",
+                nameof(req));
+
+        // Sparse wire body: only the fields the caller supplied go out, so
+        // an un-dated release does not send "draft":null etc.
+        var wire = new Dictionary<string, object?> { ["tag_name"] = req.TagName };
+        if (!string.IsNullOrWhiteSpace(req.Name))
+            wire["name"] = req.Name;
+        if (req.Body is not null)
+            wire["body"] = req.Body;
+        if (req.Draft is { } draft)
+            wire["draft"] = draft;
+        if (req.Prerelease is { } prerelease)
+            wire["prerelease"] = prerelease;
+        if (!string.IsNullOrWhiteSpace(req.TargetCommitish))
+            wire["target_commitish"] = req.TargetCommitish;
+
+        try
+        {
+            var json = await SendAsyncCore(HttpMethod.Post,
+                $"/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/releases",
+                wire, null, ct).ConfigureAwait(false);
+            return ForgejoJson.FromJson<Release>(json)
+                ?? throw new ForgejoException($"{PathOnly($"/repos/{owner}/{name}/releases")} response was not an object.");
+        }
+        catch (ForgejoException e) when (e.StatusCode == 409)
+        {
+            throw new TagAlreadyExistsException(req.TagName,
+                $"Tag '{req.TagName}' already has a release in {owner}/{name} — one release per tag is enforced (HTTP 409). " +
+                "NOTE: this instance words the 409 as \"Release has no Tag\", which is misleading for this state; " +
+                "the status code is the reliable signal. Pick another tag, or manage the existing release.",
+                e.ResponseBody, e);
+        }
+        catch (ForgejoException e) when (e.StatusCode == 403)
+        {
+            throw new NoPermissionException(
+                $"Token lacks write permission on {owner}/{name} (POST /repos/{owner}/{name}/releases -> 403).",
+                e.ResponseBody, e);
+        }
+    }
+
+    /// <summary>
+    /// Uploads one attachment to a release — backing of the asset half of
+    /// <c>create_release</c> (issue #40, mutation).
+    /// </summary>
+    /// <remarks>
+    /// Back: multipart <c>POST /repos/{o}/{n}/releases/{id}/assets</c> with
+    /// an <c>attachment</c> file part; the display name is the <c>name</c>
+    /// QUERY parameter (omitted → the server falls back to the filename);
+    /// → 201 + <c>{id, name, size, download_count, uuid,
+    /// browser_download_url, type}</c> (verified live 2026-12-05 — NOT a
+    /// PUT to the <c>upload_url</c> the release response advertises; on
+    /// this instance <c>upload_url</c> points at the same assets
+    /// collection). The bytes are sent as-is (binary-safe). A <c>403</c>
+    /// becomes <see cref="NoPermissionException"/>.
+    /// </remarks>
+    public async Task<ReleaseAssetUpload> UploadReleaseAssetAsync(
+        string owner, string name, long releaseId, ReleaseAssetSpec asset, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (releaseId < 1)
+            throw new ArgumentOutOfRangeException(nameof(releaseId), releaseId, "releaseId must be >= 1.");
+        ArgumentNullException.ThrowIfNull(asset);
+        if (string.IsNullOrWhiteSpace(asset.FileName))
+            throw new ArgumentException("ReleaseAssetSpec.FileName must not be empty.", nameof(asset));
+        if (asset.Bytes is null || asset.Bytes.Length == 0)
+            throw new ArgumentException($"ReleaseAssetSpec.Bytes must not be empty (asset '{asset.FileName}').", nameof(asset));
+
+        var path = $"/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/releases/{releaseId}/assets";
+        if (!string.IsNullOrWhiteSpace(asset.DisplayName))
+            path += $"?name={Uri.EscapeDataString(asset.DisplayName)}";
+
+        // Capture for the request hook (the lambda runs per attempt —
+        // retries re-invoke it).
+        var fileName = Path.GetFileName(asset.FileName);
+        var contentType = string.IsNullOrWhiteSpace(asset.ContentType) ? "application/octet-stream" : asset.ContentType;
+        var bytes = asset.Bytes;
+
+        // Multipart via the per-request `extra` hook: SendOnceAsync only
+        // sets a JSON body when `body` is non-null, so passing body=null
+        // and assigning request.Content here is the supported route. The
+        // hook builds a FRESH MultipartFormDataContent per attempt — a
+        // content instance must not be shared across retried requests.
+        var json = await SendAsyncCore(HttpMethod.Post, path, null, req =>
+        {
+            var multipart = new MultipartFormDataContent();
+            var fileContent = new ByteArrayContent(bytes);
+            fileContent.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+            multipart.Add(fileContent, "attachment", fileName);
+            req.Content = multipart;
+        }, ct).ConfigureAwait(false);
+
+        try
+        {
+            return ForgejoJson.FromJson<ReleaseAssetUpload>(json)
+                ?? throw new ForgejoException($"{PathOnly(path)} response was not an object.");
+        }
+        catch (ForgejoException e) when (e.StatusCode == 403)
+        {
+            throw new NoPermissionException(
+                $"Token lacks write permission to attach assets to release {releaseId} in {owner}/{name} (POST .../releases/{releaseId}/assets -> 403).",
+                e.ResponseBody, e);
+        }
+    }
+
+    /// <summary>
     /// Lists the contents of a directory (or the repository root) — backing
     /// of <c>list_file_tree</c>. Each entry carries name/type/path/sha/size.
     /// </summary>
@@ -1399,7 +1533,11 @@ public sealed class ForgejoClient : IDisposable
 
     private async Task<string> SendAsyncCore(
         HttpMethod method, string path, object? body, Action<HttpRequestMessage>? extra, CancellationToken ct)
-        => (await SendAsyncCoreWithTotal(method, path, body, null!, ct).ConfigureAwait(false)).Json;
+        // Pass `extra` through (was `null!` — a dead parameter that dropped
+        // per-request hooks; all existing callers pass null, so this is
+        // behavior-preserving for them and required for the multipart
+        // asset upload, issue #40).
+        => (await SendAsyncCoreWithTotal(method, path, body, extra, ct).ConfigureAwait(false)).Json;
 
     /// <summary>
     /// Sends a JSON request and returns the response body decoded as UTF-8
