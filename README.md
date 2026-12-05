@@ -8,7 +8,7 @@ The server exposes Forgejo operations as MCP **tools** and **resources**, so
 any MCP client (e.g. IDE agents, Hermes) can drive a Forgejo instance via
 simple text prompts.
 
-Current release: **v3.2.0** — 39 named tools, 316 tests, self-contained
+Current release: **v3.2.0** — 39 named tools, 337 tests, self-contained
 `linux-x64` release packages.
 
 The repository also serves as a **template** for building your own MCP servers
@@ -214,6 +214,16 @@ returned by `get_file_contents` as a precondition; a stale sha → typed
 |---------------------------------------|--------------------------------------------|
 | `forgejo://instance`                  | Static resource reporting server identity. |
 | `forgejo://repo/{owner}/{name}`       | Repo metadata template (matches `get_repo`). |
+| `forgejo://capabilities`              | Startup capability probes (issue #61): per-feature `state` (`available` / `disabled` / `unknown`) plus probe evidence (route, HTTP status) and a planning hint — read it before planning around tools whose backing route this build may not serve (e.g. `code_search` is `disabled` on the acceptance instance). |
+
+**Capability probe contract (`forgejo://capabilities`).** The server probes
+each capability once at startup (one cheap GET on the route the backing tool
+uses — currently `code_search` → `GET /repos/search/code`) and serves the
+snapshot; reading the resource makes no network call. The probe is
+fail-open: a 403/404/405 reports `disabled`, but a 5xx or transport failure
+reports `unknown` — never `disabled` — and never blocks startup. The
+snapshot is per-process; the runtime `search_disabled` error stays the
+backstop (a capability can change without a server restart).
 
 ### Error contract
 
