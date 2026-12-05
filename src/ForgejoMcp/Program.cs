@@ -3,7 +3,7 @@
 // Wires the hosting builder for a stdio-transport MCP server that exposes the
 // ForgejoClient as MCP tools (list_repos, get_repo, create_issue, list_issues,
 // list_pull_requests, list_commits, get_file) and as MCP resources
-// (forgejo://repo/{owner}/{name}, forgejo://instance).
+// (forgejo://repo/{owner}/{name}, forgejo://instance, forgejo://capabilities).
 //
 // Configuration precedence (highest wins):
 //   1. Environment variables      — FORGEJO_URL / FORGEJO_TOKEN /
@@ -124,6 +124,20 @@ var options = ForgejoServerOptions.ApplyEnvironmentOverrides(
     ForgejoServerOptions.FromConfiguration(builder.Configuration));
 var client = options.BuildClient();
 
+// ----- Capability probe (issue #61) ------------------------------------
+// One cheap GET per capability at startup, snapshotted and served via the
+// forgejo://capabilities resource, so agents can see what this instance
+// build serves BEFORE picking tools (e.g. code search is not served on this
+// build — otherwise that is discovered mid-task via a search_disabled
+// error). ProbeCapabilitiesAsync is fail-open by contract: probe failures
+// are reported as state `unknown` and never thrown, so a flaky instance
+// cannot block startup.
+var capabilities = await client.ProbeCapabilitiesAsync();
+Console.Error.WriteLine(
+    $"[{ServerName}] capability probe: " +
+    string.Join(", ", capabilities.Probes.Select(
+        p => $"{p.Capability}={p.State.ToString().ToLowerInvariant()}")));
+
 // Stdio servers must keep stdout free for the protocol: route all console
 // logging to stderr and drop Information-level noise by default.
 builder.Logging.ClearProviders();
@@ -142,10 +156,14 @@ builder.Services.AddMcpServer(options =>
     };
     options.ServerInstructions =
         "Tools and resources operate against the configured Forgejo instance. " +
+        "Read the forgejo://capabilities resource first: it reports, per " +
+        "capability, whether this instance build serves it (e.g. code_search " +
+        "may be disabled), so you can plan around gaps instead of " +
+        "discovering them mid-task. " +
         "Use list_repos to discover repositories, get_repo (or the " +
         "forgejo://repo/{owner}/{name} resource) for metadata, and the issue, " +
-        "pull-request, commit, and file tools for details. create_issue is the " +
-        "only mutating operation and requires a token with write permission.";
+        "pull-request, commit, and file tools for details. Mutating operations " +
+        "require a token with write permission.";
 })
 .WithStdioServerTransport()
 // Tools: discover [McpServerToolType] classes in this assembly
@@ -158,6 +176,7 @@ builder.Services.AddMcpServer(options =>
 {
     new ForgejoRepoResource(client),
     new ForgejoInstanceResource(client),
+    new ForgejoCapabilitiesResource(capabilities),
 });
 
 // Tool constructor dependency (and any future DI-resolved tool services).

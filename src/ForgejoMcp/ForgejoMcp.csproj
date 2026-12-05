@@ -21,6 +21,12 @@
     <ProjectReference Include="..\ForgejoClient\ForgejoClient.csproj" />
   </ItemGroup>
 
+  <!-- Issue #61: tests assert the capabilities resource payload shape
+       without an MCP RequestContext (BuildPayload is internal). -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="ForgejoMcp.Tests" />
+  </ItemGroup>
+
   <!-- Configuration files: copied next to the executable so the default
        content root sees them both under `dotnet run` and when running the
        built binary directly (appsettings.json / appsettings.Development.json). -->
