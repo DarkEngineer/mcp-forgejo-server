@@ -8,7 +8,7 @@ The server exposes Forgejo operations as MCP **tools** and **resources**, so
 any MCP client (e.g. IDE agents, Hermes) can drive a Forgejo instance via
 simple text prompts.
 
-Current release: **v3.1.1** — 33 named tools, 209 tests, self-contained
+Current release: **v3.1.2** — 34 named tools, 226 tests, self-contained
 `linux-x64` release packages.
 
 The repository also serves as a **template** for building your own MCP servers
@@ -148,6 +148,7 @@ The server speaks MCP v2024-11-05 over **stdio** (line-delimited, JSON-RPC
 | Tool                       | Purpose                                  |
 |----------------------------|------------------------------------------|
 | `list_repos`               | List repos visible to the authenticated user |
+| `list_org_repos`           | List repos of an org (org-scoped; `org_not_found` for unknown orgs) — v3.2 |
 | `get_repo`                 | Full repo metadata                       |
 | `create_issue`             | Create an issue (with **name-or-id** `labels`) |
 | `list_issues`              | List issues of a repo (filterable, paginated) |
@@ -214,10 +215,14 @@ returned by `get_file_contents` as a precondition; a stale sha → typed
 Errors are reported as JSON-RPC `{error:{code,...,message}}` payloads.
 `code` is a lowered HTTP status (e.g. `not_found` for 404) or a stable
 domain error name (`label_not_found`, `precondition_failed`, `no_fields`,
-`branch_exists`, `search_disabled`…) — clients can react deterministically.
+`branch_exists`, `org_not_found`, `search_disabled`…) — clients can react
+deterministically.
 `search_disabled` is the capability-level signal for the search tools:
 the instance does not serve the route (403/404), so the caller should not
 retry and should fall back to the `list_*` tools.
+`org_not_found` is the org-level signal for `list_org_repos`: the org
+does not exist or is not visible to the token (check the login — on this
+instance orgs and users share the account namespace).
 
 ## Notes
 
