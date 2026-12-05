@@ -8,7 +8,7 @@ The server exposes Forgejo operations as MCP **tools** and **resources**, so
 any MCP client (e.g. IDE agents, Hermes) can drive a Forgejo instance via
 simple text prompts.
 
-Current release: **v3.1.2** — 36 named tools, 281 tests, self-contained
+Current release: **v3.1.2** — 39 named tools, 316 tests, self-contained
 `linux-x64` release packages.
 
 The repository also serves as a **template** for building your own MCP servers
@@ -150,6 +150,9 @@ The server speaks MCP v2024-11-05 over **stdio** (line-delimited, JSON-RPC
 | `list_repos`               | List repos visible to the authenticated user |
 | `list_org_repos`           | List repos of an org (org-scoped; `org_not_found` for unknown orgs) — v3.2 |
 | `get_repo`                 | Full repo metadata                       |
+| `create_repo`              | Create a repo (user or org route; typed `repo_exists` / `name_invalid`) — v3.2 |
+| `fork_repo`                | Fork a repo (typed `fork_exists` with the existing fork's url) — v3.2 |
+| `update_repo`              | Rename / re-describe / re-flag a repo (sparse fields; typed `name_taken`) — v3.2 |
 | `create_issue`             | Create an issue (with **name-or-id** `labels`) |
 | `list_issues`              | List issues of a repo (filterable, paginated) |
 | `get_issue`                | Get a single issue (by number)           |
@@ -245,6 +248,19 @@ validated BEFORE the release is created (a missing path fails with
 `invalid_request` and zero releases); the content type is derived from
 the file extension and the bytes travel binary-safe (verified by a
 byte-for-byte download round-trip in the live acceptance).
+The repo-lifecycle tools add four more: `create_repo` answers
+`repo_exists` (a repo with that name already exists under the target
+owner) and shares `name_invalid` with `create_branch` — for repo names
+the client-side rule is letters/digits/`.`/`_`/`-`, 1–100 characters
+(zero HTTP calls; the instance itself is more permissive and accepts
+uppercase, verified live, so the check is a fail-fast courtesy, not the
+server's rule); `fork_repo` answers `fork_exists` carrying the existing
+fork's path and browser url (never a bare 409 crash); `update_repo`
+answers `name_taken` for a rename onto an existing name (its 422 body
+reads "repository already exists [uname: …, name: …]") and `no_fields`
+for a zero-field update. Route note: `create_repo` picks
+`POST /user/repos` when `owner` is omitted or matches the authenticated
+login, and `POST /orgs/{org}/repos` otherwise.
 
 ## Notes
 
@@ -264,7 +280,8 @@ The backlog lives in
 [issue #16](../../issues/16) (`[Roadmap] v3.1+ feature candidates`); the
 **v3.2** candidate set (search, label writes, `create_release`, repo
 creation, `create_branch`, org-scoped listing) is tracked as issues
-#38–#43.
+#38–#43 — all six are implemented and merged (v3.2 work is queued for
+the next release cut).
 
 ## Use the repo as a template for your own MCP server
 
