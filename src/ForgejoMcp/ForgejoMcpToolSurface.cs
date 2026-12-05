@@ -418,6 +418,50 @@ public sealed class ForgejoMcpToolSurface
         }, cancellationToken);
 
     /// <summary>
+    /// Creates a new branch (backing: <c>POST /repos/{o}/{n}/branches</c>).
+    /// </summary>
+    [McpServerTool(Name = "create_branch", Destructive = true, Idempotent = false, OpenWorld = true, ReadOnly = false)]
+    [Description("Creates a new branch in a repository (POST /repos/{o}/{n}/branches). `from` is the ref to branch from: a branch name, a tag name, a full 40-hex SHA, or an abbreviated SHA (7+ hex digits); omit it to branch from the repository's default branch (verified live). `from` is resolved client-side first — the instance answers an unknown ref with a bare HTTP 500 — so an unresolvable ref fails with the typed `ref_not_found` without attempting the create. An existing branch fails with the typed `branch_exists` and the current HEAD sha of that branch in the message, so the caller can decide whether to reuse it. The branch name is validated client-side (git check-ref-format rules: no whitespace/control chars, no `..`, no `~^:?*[\\\\`, no leading/trailing or doubled slashes, no `@{`, no trailing dot, no `.lock` suffix, no leading dash, not a single `@`, 1–255 chars) → `name_invalid` with zero HTTP; the instance re-validates server-side (422 passes through). Returns the created branch object (name + tip commit). Requires write permission.")]
+    public async Task<string> CreateBranch(
+        [Description("Repository owner.")] string owner,
+        [Description("Repository name.")] string name,
+        [Description("Name of the new branch (may contain `/` for nested names, e.g. `feature/x`). Validated client-side against git ref-name rules → `name_invalid`.")] string branch,
+        [Description("Ref to branch from: a branch name, a tag name, a full 40-hex-digit SHA, or an abbreviated SHA (7+ hex digits). Omit to branch from the repository default branch. Unresolvable → typed `ref_not_found`. Optional.")] string? from = null,
+        CancellationToken cancellationToken = default)
+        => await CallAsync(async () =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(owner, nameof(owner));
+            ArgumentException.ThrowIfNullOrWhiteSpace(name, nameof(name));
+            ArgumentException.ThrowIfNullOrWhiteSpace(branch, nameof(branch));
+            ValidateBranchName(branch);
+            return await _client.CreateBranchAsync(owner, name, branch, from, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>
+    /// Validates a branch name against the git check-ref-format subset
+    /// (issue #42). Throws <see cref="BranchNameInvalidException"/> with
+    /// the typed <c>name_invalid</c> error before any HTTP call is made.
+    /// </summary>
+    private static void ValidateBranchName(string branch)
+    {
+        void Fail(string rule) => throw new BranchNameInvalidException(branch, rule,
+            $"Invalid branch name '{branch}': {rule}.");
+
+        if (branch.Length == 0) Fail("must not be empty.");
+        if (branch.Length > 255) Fail("must be at most 255 characters.");
+        if (branch.Any(c => c <= ' ' || c == '\u007f')) Fail("must not contain spaces or control characters.");
+        if (branch.Contains("..")) Fail("must not contain '..'.");
+        if (branch.IndexOfAny(['~', '^', ':', '?', '*', '[', '\\']) >= 0) Fail("must not contain ~ ^ : ? * [ or \\\\ .");
+        if (branch.StartsWith('/') || branch.EndsWith('/')) Fail("must not start or end with '/'.");
+        if (branch.Contains("//")) Fail("must not contain '//'.");
+        if (branch.Contains("@{")) Fail("must not contain '@{'.");
+        if (branch.EndsWith(".")) Fail("must not end with '.'.");
+        if (branch.EndsWith(".lock")) Fail("must not end with '.lock'.");
+        if (branch.StartsWith('-')) Fail("must not start with '-'.");
+        if (branch == "@") Fail("must not be a single '@'.");
+    }
+
+    /// <summary>
     /// Lists the repository's issue labels (backing:
     /// <c>GET /repos/{owner}/{name}/labels</c>). Each entry carries id, name,
     /// colour, description — the id is what <c>update_issue</c> needs for its
@@ -1094,6 +1138,18 @@ public sealed class ForgejoMcpToolSurface
         catch (OrgNotFoundException e)
         {
             return ErrorJson("org_not_found", e.Message);
+        }
+        catch (RefNotFoundException e)
+        {
+            return ErrorJson("ref_not_found", e.Message);
+        }
+        catch (BranchExistsException e)
+        {
+            return ErrorJson("branch_exists", e.Message);
+        }
+        catch (BranchNameInvalidException e)
+        {
+            return ErrorJson("name_invalid", e.Message);
         }
         catch (ForgejoException e)
         {

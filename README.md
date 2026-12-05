@@ -8,7 +8,7 @@ The server exposes Forgejo operations as MCP **tools** and **resources**, so
 any MCP client (e.g. IDE agents, Hermes) can drive a Forgejo instance via
 simple text prompts.
 
-Current release: **v3.1.2** — 34 named tools, 226 tests, self-contained
+Current release: **v3.1.2** — 35 named tools, 258 tests, self-contained
 `linux-x64` release packages.
 
 The repository also serves as a **template** for building your own MCP servers
@@ -166,6 +166,7 @@ The server speaks MCP v2024-11-05 over **stdio** (line-delimited, JSON-RPC
 | `get_commit`               | Commit by SHA (metadata, optional patch) |
 | `list_branches`            | List branches                            |
 | `get_branch`               | Branch metadata (HEAD, protection)       |
+| `create_branch`            | Create a branch (`from` ref; typed `ref_not_found` / `branch_exists` / `name_invalid`) — v3.2 |
 | `list_labels`              | List labels of a repo                    |
 | `create_label`             | Create a label                           |
 | `update_label`             | Rename / recolor / re-describe a label (by id or name; sparse fields) — v3.2 |
@@ -223,6 +224,13 @@ retry and should fall back to the `list_*` tools.
 `org_not_found` is the org-level signal for `list_org_repos`: the org
 does not exist or is not visible to the token (check the login — on this
 instance orgs and users share the account namespace).
+`create_branch` answers three typed errors: `ref_not_found` (the `from`
+ref matches no branch, tag, or commit — resolved client-side, because
+the instance answers an unknown ref with a bare HTTP 500),
+`branch_exists` (the branch is already there — the message carries the
+existing HEAD sha so the caller can decide whether to reuse it), and
+`name_invalid` (the branch name violates the git check-ref-format rules;
+zero HTTP calls are made).
 
 ## Notes
 
