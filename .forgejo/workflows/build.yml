@@ -52,6 +52,10 @@ jobs:
           FORGEJO_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           GITHUB_REF: ${{ github.ref }}
+          # Repo-level Actions variable (Settings -> Actions -> Variables)
+          # holding the PEM CA for git.home.internal. Gitea does not inject
+          # variables into the step env automatically; reference them here.
+          CA_CERTS: ${{ vars.CA_CERTS }}
         run: |
           set -uo pipefail
           export RELEASE_TAG="${RELEASE_TAG:-${GITHUB_REF#refs/tags/}}"
