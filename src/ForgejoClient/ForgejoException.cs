@@ -50,3 +50,27 @@ public sealed class SearchDisabledException : Exception
         ServerBody = serverBody;
     }
 }
+
+/// <summary>
+/// Thrown by <c>GET /orgs/{org}/repos</c> when the organization does not
+/// exist or is not visible to the token (HTTP 404). Distinct from
+/// <see cref="ForgejoException"/> because the caller's next step differs:
+/// the org itself is missing (check the login), not "some object inside a
+/// valid scope". The MCP surface maps it to the typed <c>org_not_found</c>
+/// error instead of the generic <c>not_found</c> (see issue #43).
+/// </summary>
+public sealed class OrgNotFoundException : Exception
+{
+    /// <summary>The organization login that could not be resolved.</summary>
+    public string Org { get; }
+
+    /// <summary>The raw server body, for diagnostics.</summary>
+    public string? ServerBody { get; }
+
+    public OrgNotFoundException(string org, string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        Org = org;
+        ServerBody = serverBody;
+    }
+}

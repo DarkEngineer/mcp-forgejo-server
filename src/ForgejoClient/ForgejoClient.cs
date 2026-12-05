@@ -110,6 +110,52 @@ public sealed class ForgejoClient : IDisposable
     }
 
     /// <summary>
+    /// Lists the repositories of an organization — the backing endpoint of
+    /// the <c>list_org_repos</c> MCP tool (the org-scoped counterpart of
+    /// <see cref="ListRepositoriesAsync"/>, which is user-scoped).
+    /// </summary>
+    /// <remarks>
+    /// Backing call: <c>GET /orgs/{org}/repos</c>. On this build the
+    /// endpoint does not send an <c>x-total-count</c> header, so
+    /// <see cref="ListResult{T}.Total"/> is typically <c>null</c> (verified
+    /// live 2026-12-05). An unknown or invisible organization (404) surfaces
+    /// as <see cref="OrgNotFoundException"/>, which the MCP surface maps to
+    /// the typed <c>org_not_found</c> error. <paramref name="includePrivate"/>
+    /// is forwarded verbatim as <c>include_private=true</c> when set; the
+    /// current build ignores the flag (verified live: identical response
+    /// with or without it — the endpoint already returns every repo visible
+    /// to the token) and it is kept for forward compatibility.
+    /// </remarks>
+    public async Task<ListResult<Repository>> ListOrgRepositoriesAsync(
+        string org,
+        bool includePrivate = false,
+        Page? page = default,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(org);
+        page ??= new Page();
+        var query = page.ToQuery();
+        if (includePrivate)
+            query += "&include_private=true";
+        try
+        {
+            return await SendPagedAsync<Repository>(
+                $"/orgs/{Uri.EscapeDataString(org)}/repos", query, page, null, ct).ConfigureAwait(false);
+        }
+        catch (ForgejoException e) when (e.StatusCode == 404)
+        {
+            // Org-level 404: the organization does not exist or is not
+            // visible to the token. Typed so the MCP surface reports
+            // `org_not_found` instead of the generic `not_found`
+            // (issue #43).
+            throw new OrgNotFoundException(
+                org,
+                $"Organization '{org}' not found or not visible to the token (GET /orgs/{org}/repos -> 404). Check the org login; on this instance orgs and users share the account namespace, so a plain username also resolves here.",
+                e.ResponseBody, e);
+        }
+    }
+
+    /// <summary>
     /// Gets a single repository by owner and name — backing of <c>get_repo</c>.
     /// Errors: 404 (not found / no permission), 401 (missing auth), 403 (forbidden).
     /// </summary>
