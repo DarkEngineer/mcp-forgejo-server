@@ -528,6 +528,153 @@ public sealed class ForgejoClient : IDisposable
         return ToBranch(wire);
     }
 
+    /// <summary>
+    /// Creates a new branch — backing of <c>create_branch</c>.
+    /// Errors: <see cref="RefNotFoundException"/> (from ref cannot be resolved),
+    /// <see cref="BranchExistsException"/> (branch already exists), 404 (repo not found or no permission),
+    /// 422 (server-side validation rejected the name or ref).
+    /// </summary>
+    /// <remarks>
+    /// Back: <c>POST /repos/{o}/{n}/branches</c> with <c>{new_branch_name, old_ref_name?}</c>.
+    /// Omitted <paramref name="from"/> → the server branches from the default branch (verified live
+    /// 2026-12-05). <paramref name="from"/> is resolved client-side first (branch/tag via <c>git/refs</c>,
+    /// SHA via <c>git/commits</c>) because the instance answers an unknown ref with a bare HTTP 500 —
+    /// the typed <see cref="RefNotFoundException"/> is what makes <c>ref_not_found</c> possible.
+    /// HTTP 409 (branch exists) becomes <see cref="BranchExistsException"/> carrying the existing
+    /// branch's HEAD sha (best effort) so the caller can decide whether to reuse it instead of crashing
+    /// on the conflict.
+    /// </remarks>
+    public async Task<Branch> CreateBranchAsync(
+        string owner,
+        string name,
+        string branch,
+        string? from = null,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+
+        if (!string.IsNullOrWhiteSpace(from))
+            await ResolveFromRefAsync(owner, name, from.Trim(), ct).ConfigureAwait(false);
+
+        var body = new Dictionary<string, object?> { ["new_branch_name"] = branch };
+        if (!string.IsNullOrWhiteSpace(from))
+            body["old_ref_name"] = from.Trim();
+
+        try
+        {
+            var json = await SendAsyncCore(HttpMethod.Post,
+                $"/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}/branches",
+                body, null, ct).ConfigureAwait(false);
+            var wire = ForgejoJson.FromJson<BranchWire>(json)
+                ?? throw new ForgejoException($"{PathOnly($"/repos/{owner}/{name}/branches")} response was not an object.");
+            return ToBranch(wire);
+        }
+        catch (ForgejoException e) when (e.StatusCode == 409)
+        {
+            // branch_exists: carry the current HEAD sha of the existing branch so the caller can decide
+            // (issue #42). Best effort — a racing delete or a permission hiccup must not mask the 409.
+            // The sha goes into the *message* because the MCP error envelope only serializes the
+            // message, not the exception properties.
+            string? headSha = null;
+            try
+            {
+                headSha = (await GetBranchAsync(owner, name, branch, ct).ConfigureAwait(false)).CommitId;
+            }
+            catch (ForgejoException) { /* best effort */ }
+            var msg = headSha is not null
+                ? $"Branch '{branch}' already exists — current HEAD is {headSha} (reuse it or pick another name). Server said: {e.Message}"
+                : $"Branch '{branch}' already exists — HEAD lookup failed (branch may have been deleted concurrently). Server said: {e.Message}";
+            throw new BranchExistsException(branch, headSha, msg, e.ResponseBody, e);
+        }
+    }
+
+    /// <summary>
+    /// Resolves a <c>from</c> ref (branch name, tag name, or SHA) to verify it exists before attempting
+    /// to create a branch. The instance answers an unknown <c>old_ref_name</c> on the create endpoint
+    /// with a bare HTTP 500 (verified live 2026-12-05), so resolution up front is what makes the typed
+    /// <see cref="RefNotFoundException"/> possible (issue #42).
+    /// </summary>
+    /// <remarks>
+    /// Resolution order:
+    /// <list type="bullet">
+    /// <item>Full 40-hex SHA → <c>git/commits/{sha}</c> (via <see cref="GetCommitAsync"/>)</item>
+    /// <item>Otherwise → try <c>git/refs/heads/{name}</c>, then <c>git/refs/tags/{name}</c></item>
+    /// <item>If both fail and the value is 7+ hex digits → try <c>git/commits/{sha}</c> (abbreviated SHA fallback)</item>
+    /// </list>
+    /// </remarks>
+    private async Task ResolveFromRefAsync(string owner, string name, string from, CancellationToken ct)
+    {
+        var repo = $"/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(name)}";
+        // Escape each path segment separately so slashes stay separators
+        // (multi-segment refs like feature/x resolve) while special
+        // characters are still escaped.
+        var escapedRef = string.Join('/', from.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(Uri.EscapeDataString));
+
+        // Full 40-hex SHA: verify via git/commits
+        if (IsFullSha(from))
+        {
+            try
+            {
+                await GetCommitAsync(owner, name, from, ct).ConfigureAwait(false);
+                return; // resolvable as a full SHA
+            }
+            catch (ForgejoException e) when (e.StatusCode == 404)
+            {
+                throw new RefNotFoundException(from,
+                    $"Ref '{from}' not found in {owner}/{name}: no commit with this SHA. `from` accepts a branch name, a tag name, a full 40-hex-digit SHA, or an abbreviated SHA (7+ hex digits).",
+                    e.ResponseBody, e);
+            }
+        }
+
+        // Not a full SHA: try branch, then tag (the instance answers an unknown ref on the create
+        // endpoint with a bare HTTP 500, so resolution up front is what makes ref_not_found typed)
+        foreach (var ns in new[] { "heads", "tags" })
+        {
+            try
+            {
+                await SendAsyncCore(HttpMethod.Get, $"{repo}/git/refs/{ns}/{escapedRef}", null, null, ct).ConfigureAwait(false);
+                return; // resolvable as this namespace
+            }
+            catch (ForgejoException e) when (e.StatusCode == 404)
+            {
+                // try next namespace
+            }
+        }
+
+        // Abbreviated SHA fallback (git resolves short SHAs too)
+        if (IsAbbrevSha(from))
+        {
+            try
+            {
+                await GetCommitAsync(owner, name, from, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (ForgejoException e) when (e.StatusCode == 404)
+            {
+                // fall through to ref_not_found
+            }
+        }
+
+        throw new RefNotFoundException(from,
+            $"Ref '{from}' not found in {owner}/{name}: no branch, tag, or commit matches. `from` accepts a branch name, a tag name, a full 40-hex-digit SHA, or an abbreviated SHA (7+ hex digits).");
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> if the string is exactly 40 hex digits (a full SHA;
+    /// case-insensitive — git emits lowercase, callers may paste uppercase).
+    /// </summary>
+    private static bool IsFullSha(string s) =>
+        s.Length == 40 && s.All(Uri.IsHexDigit);
+
+    /// <summary>
+    /// Returns <c>true</c> if the string is 7–39 hex digits (a potential abbreviated SHA).
+    /// </summary>
+    private static bool IsAbbrevSha(string s) =>
+        s.Length is >= 7 and < 40 && s.All(Uri.IsHexDigit);
+
     private static Branch ToBranch(BranchWire w)
     {
         var message = string.IsNullOrEmpty(w.Commit?.Message)

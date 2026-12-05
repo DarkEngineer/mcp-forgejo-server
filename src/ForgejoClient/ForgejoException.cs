@@ -74,3 +74,79 @@ public sealed class OrgNotFoundException : Exception
         ServerBody = serverBody;
     }
 }
+
+/// <summary>
+/// Thrown by <c>create_branch</c> when the <c>from</c> ref cannot be
+/// resolved to a branch, tag, or commit. The instance answers an unknown
+/// <c>old_ref_name</c> on the create endpoint with a bare HTTP 500
+/// (verified live 2026-12-05), so the client resolves the ref up front
+/// (git/refs for branches and tags, git/commits for SHAs) to make the
+/// typed <c>ref_not_found</c> error possible (issue #42).
+/// </summary>
+public sealed class RefNotFoundException : Exception
+{
+    /// <summary>The unresolvable ref the caller passed as <c>from</c>.</summary>
+    public string From { get; }
+
+    /// <summary>The raw server body, for diagnostics (when available).</summary>
+    public string? ServerBody { get; }
+
+    public RefNotFoundException(string from, string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        From = from;
+        ServerBody = serverBody;
+    }
+}
+
+/// <summary>
+/// Thrown by <c>create_branch</c> when the branch already exists (HTTP
+/// 409). Carries the current HEAD sha of the existing branch when it
+/// could be fetched, so the caller can decide whether to reuse it instead
+/// of crashing on the conflict (issue #42: typed <c>branch_exists</c>).
+/// </summary>
+public sealed class BranchExistsException : Exception
+{
+    /// <summary>The branch name that already exists.</summary>
+    public string Branch { get; }
+
+    /// <summary>
+    /// Full SHA of the existing branch's HEAD, or <c>null</c> when the
+    /// best-effort lookup failed (e.g. a racing delete).
+    /// </summary>
+    public string? HeadSha { get; }
+
+    /// <summary>The raw server body, for diagnostics.</summary>
+    public string? ServerBody { get; }
+
+    public BranchExistsException(string branch, string? headSha, string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        Branch = branch;
+        HeadSha = headSha;
+        ServerBody = serverBody;
+    }
+}
+
+/// <summary>
+/// Thrown by the <c>create_branch</c> surface when the branch name
+/// violates the client-side charset rules (git check-ref-format subset).
+/// Mapped to the typed <c>name_invalid</c> error with zero HTTP calls
+/// (issue #42); the instance re-validates server-side and a server-side
+/// rejection (422) passes through as <c>http_422</c>.
+/// </summary>
+public sealed class BranchNameInvalidException : Exception
+{
+    /// <summary>The rejected branch name.</summary>
+    public string Branch { get; }
+
+    /// <summary>The rule the name violated (human-readable).</summary>
+    public string Rule { get; }
+
+    public BranchNameInvalidException(string branch, string rule, string message, Exception? inner = null)
+        : base(message, inner)
+    {
+        Branch = branch;
+        Rule = rule;
+    }
+}
