@@ -472,6 +472,134 @@ public sealed class ForgejoMcpToolSurface
         };
     }
 
+    // ------------------------------------------------------------------
+    // Repository creation / fork / settings (issue #41).
+    //
+    // Wire (verified live 2026-12-05 — git.home.internal 17.0.2+gitea-1.22.0):
+    // - create_repo → POST /user/repos (user) or POST /orgs/{org}/repos (org),
+    //   sparse CreateRepoOption body → 201 + full Repository doc. Duplicate
+    //   name → 409 → typed `repo_exists`.
+    // - fork_repo → POST /repos/{o}/{n}/forks {organization?} → 202 + forked
+    //   Repository doc. Existing fork → 409 → typed `fork_exists` carrying
+    //   the fork's path + browser url (not a 409 crash).
+    // - update_repo → PATCH /repos/{o}/{n}, sparse EditRepoOption → 200 +
+    //   updated Repository doc. Zero fields → `no_fields` (zero HTTP). Rename
+    //   collision → 422 "repository already exists" → typed `name_taken`.
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// Creates a repository (backing: <c>POST /user/repos</c> or
+    /// <c>POST /orgs/{org}/repos</c> — the route is picked from
+    /// <c>owner</c>). Issue #41.
+    /// </summary>
+    [McpServerTool(Name = "create_repo", Destructive = true, Idempotent = false, OpenWorld = true, ReadOnly = false)]
+    [Description("Creates a repository (POST /user/repos for the authenticated user, POST /orgs/{org}/repos for any other owner — the route is picked automatically from `owner`, which is optional and defaults to the authenticated user). `name` is required and validated client-side: letters, digits, `.`, `_`, `-`; 1–100 characters (the instance itself accepts uppercase names — verified live — so the check is a fail-fast courtesy, not the server's rule) → `name_invalid` with zero HTTP. A name that already exists under that owner → typed `repo_exists` (409). Optional: `description`, `private` (true/false — sent only when supplied), `auto_init` (seed a README so the repo is not empty), `default_branch`. Returns the full created repository document (id, full_name, default_branch, html_url, empty, fork, …). Requires permission to create repos under the owner (a 403/404 passes through as `forbidden`/`not_found`).")]
+    public async Task<string> CreateRepo(
+        [Description("Repository name (required). Letters, digits, `.`, `_`, `-`; 1–100 characters — validated client-side (`name_invalid`, zero HTTP). A duplicate name under that owner → `repo_exists`.")] string name,
+        [Description("Owner login for the new repository: omit (or pass the authenticated user's login) to create under the user; pass an organization login to create there. Optional — defaults to the authenticated user.")] string? owner = null,
+        [Description("Short description for the repository (optional).")] string? description = null,
+        [Description("Create the repository private. Sent only when supplied — an explicit `false` means public. Optional.")] bool? @private = null,
+        [Description("Initialize the repository with a README so it is not empty (optional).")] bool? auto_init = null,
+        [Description("Initial default branch name, typically used together with `auto_init` (optional; the instance default applies otherwise).")] string? default_branch = null,
+        CancellationToken cancellationToken = default)
+        => await CallAsync(async () =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name, nameof(name));
+            ValidateRepoName(name);
+            var req = new CreateRepoRequest
+            {
+                Name = name,
+                Description = description,
+                Private = @private,
+                AutoInit = auto_init,
+                DefaultBranch = default_branch,
+            };
+            return await _client.CreateRepositoryAsync(owner, req, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>
+    /// Forks a repository (backing: <c>POST /repos/{owner}/{repo}/forks</c>;
+    /// 202 + the forked Repository document on this instance). Issue #41.
+    /// </summary>
+    [McpServerTool(Name = "fork_repo", Destructive = true, Idempotent = false, OpenWorld = true, ReadOnly = false)]
+    [Description("Forks a repository (POST /repos/{o}/{n}/forks). Without `organization` the fork lands in the authenticated user's namespace; with it, in that organization (the token must be allowed to create repos there). The instance answers 202 with the forked repository document (a synchronous response despite the 202 — verified live 2026-12-05); the document has `full_name`, `fork=true`, `html_url`, … An identity that has ALREADY forked the source fails with the typed `fork_exists` carrying the existing fork's path and browser url — reuse it or delete it first (never a bare 409 crash). An unknown source repo → `not_found`.")]
+    public async Task<string> ForkRepo(
+        [Description("Repository owner of the SOURCE repository to fork.")] string owner,
+        [Description("Repository name of the SOURCE repository to fork.")] string repo,
+        [Description("Organization to fork into (optional — omit to fork into the authenticated user's namespace; the token must be allowed to create repos in that org).")] string? organization = null,
+        CancellationToken cancellationToken = default)
+        => await CallAsync(async () =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(owner, nameof(owner));
+            ArgumentException.ThrowIfNullOrWhiteSpace(repo, nameof(repo));
+            return await _client.ForkRepositoryAsync(owner, repo, organization, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>
+    /// Updates repository settings (backing: <c>PATCH /repos/{owner}/{repo}</c>,
+    /// sparse <c>EditRepoOption</c>). Issue #41.
+    /// </summary>
+    [McpServerTool(Name = "update_repo", Destructive = true, Idempotent = false, OpenWorld = true, ReadOnly = false)]
+    [Description("Updates repository settings (PATCH /repos/{o}/{n}). Set at least one of `name` (rename), `description` (an empty string clears it), `private`, `default_branch`; a zero-field call is rejected with code `no_fields` before any HTTP call. Only the supplied fields change — the sparse body carries nothing else. A rename onto a name that already exists under that owner → typed `name_taken` (422 \"repository already exists\"); other server-side 422s pass through as `http_422`. Returns the updated repository document. Requires admin permission on the repository.")]
+    public async Task<string> UpdateRepo(
+        [Description("Repository owner.")] string owner,
+        [Description("Repository name.")] string repo,
+        [Description("New repository name (rename; optional). Validated client-side like `create_repo.name`; a collision → `name_taken`.")] string? name = null,
+        [Description("New description (optional; an empty string clears the description).")] string? description = null,
+        [Description("Set the private flag (optional — sent only when supplied; an explicit `false` means public).")] bool? @private = null,
+        [Description("New default branch (optional; must exist in the repository).")] string? default_branch = null,
+        CancellationToken cancellationToken = default)
+        => await CallAsync(async () =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(owner, nameof(owner));
+            ArgumentException.ThrowIfNullOrWhiteSpace(repo, nameof(repo));
+
+            // Zero-field update is invalid — reject before any HTTP call
+            // (the client repeats this check as a backstop for direct callers).
+            if (string.IsNullOrWhiteSpace(name)
+                && string.IsNullOrWhiteSpace(description)
+                && @private is null
+                && string.IsNullOrWhiteSpace(default_branch))
+            {
+                throw new ArgumentException(
+                    "no_fields: provide at least one of name, description, private, default_branch (a zero-field update is not allowed).",
+                    nameof(repo));
+            }
+            if (!string.IsNullOrWhiteSpace(name))
+                ValidateRepoName(name!);
+
+            var req = new UpdateRepoRequest
+            {
+                Name = name,
+                Description = description,
+                Private = @private,
+                DefaultBranch = default_branch,
+            };
+            return await _client.UpdateRepositoryAsync(owner, repo, req, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>
+    /// Validates a repository name against the issue #41 charset rules
+    /// (letters, digits, <c>.</c>, <c>_</c>, <c>-</c>; 1–100 characters).
+    /// Throws <see cref="RepoNameInvalidException"/> — mapped to the shared
+    /// <c>name_invalid</c> error — before any HTTP call is made. The
+    /// instance itself is MORE permissive (it accepts and preserves
+    /// uppercase names — verified live 2026-12-05); this check is a
+    /// fail-fast courtesy so malformed names never reach the wire, and a
+    /// server-side rejection still passes through as <c>http_422</c>.
+    /// </summary>
+    private static void ValidateRepoName(string name)
+    {
+        void Fail(string rule) => throw new RepoNameInvalidException(name, rule,
+            $"Invalid repository name '{name}': {rule}");
+
+        if (name.Length == 0) Fail("must not be empty.");
+        if (name.Length > 100) Fail("must be at most 100 characters.");
+        if (name is "." or "..") Fail("must not be '.' or '..' (reserved by the instance).");
+        if (!name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+            Fail("must contain only letters, digits, '.', '_' and '-'.");
+    }
+
     /// <summary>
     /// Lists the contents of a repository directory (backing:
     /// <c>GET /repos/{owner}/{name}/contents/{path}</c>). The flat directory
@@ -1264,6 +1392,24 @@ public sealed class ForgejoMcpToolSurface
         catch (BranchNameInvalidException e)
         {
             return ErrorJson("name_invalid", e.Message);
+        }
+        catch (RepoNameInvalidException e)
+        {
+            // Issue #41: the shared name_invalid code also covers
+            // client-side repository-name charset violations.
+            return ErrorJson("name_invalid", e.Message);
+        }
+        catch (RepoExistsException e)
+        {
+            return ErrorJson("repo_exists", e.Message);
+        }
+        catch (ForkExistsException e)
+        {
+            return ErrorJson("fork_exists", e.Message);
+        }
+        catch (NameTakenException e)
+        {
+            return ErrorJson("name_taken", e.Message);
         }
         catch (TagAlreadyExistsException e)
         {

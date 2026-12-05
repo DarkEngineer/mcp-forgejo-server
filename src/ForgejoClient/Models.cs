@@ -598,6 +598,54 @@ public sealed record CreateReleaseResult
     public IReadOnlyList<AssetUploadError> AssetErrors { get; init; } = [];
 }
 
+/// <summary>
+/// Mutation payload for <see cref="ForgejoClient.CreateRepositoryAsync"/>
+/// (issue #41). Maps to the sparse <c>CreateRepoOption</c> body of
+/// <c>POST /user/repos</c> / <c>POST /orgs/{org}/repos</c>: only
+/// <see cref="Name"/> is required; the rest are sent only when supplied.
+/// The charset is validated client-side on the MCP surface
+/// (fail-fast, zero HTTP); the instance itself also accepts uppercase
+/// names (verified live 2026-12-05).
+/// </summary>
+public sealed record CreateRepoRequest
+{
+    /// <summary>Repository name (required; validated client-side: letters, digits, <c>.</c>, <c>_</c>, <c>-</c>; 1–100 chars).</summary>
+    public string Name { get; init; } = null!;
+
+    /// <summary>Short description (sent when non-blank).</summary>
+    public string? Description { get; init; }
+
+    /// <summary>True for a private repository. Sent when explicitly set (a <c>false</c> is meaningful).</summary>
+    public bool? Private { get; init; }
+
+    /// <summary>Initialize with a README so the repo is not empty. Sent when explicitly set.</summary>
+    public bool? AutoInit { get; init; }
+
+    /// <summary>Initial default branch name (used with <see cref="AutoInit"/>). Sent when non-blank.</summary>
+    public string? DefaultBranch { get; init; }
+}
+
+/// <summary>
+/// Mutation payload for <see cref="ForgejoClient.UpdateRepositoryAsync"/>
+/// (issue #41). Maps to the sparse <c>EditRepoOption</c> body of
+/// <c>PATCH /repos/{o}/{n}</c>: all fields optional, but a zero-field
+/// call is rejected (<c>no_fields</c>) before any HTTP call.
+/// </summary>
+public sealed record UpdateRepoRequest
+{
+    /// <summary>New repository name (rename). Sent when non-blank; a collision → <c>name_taken</c>.</summary>
+    public string? Name { get; init; }
+
+    /// <summary>New description. Sent when non-null (an empty string clears it).</summary>
+    public string? Description { get; init; }
+
+    /// <summary>Set the private flag. Sent when explicitly set.</summary>
+    public bool? Private { get; init; }
+
+    /// <summary>New default branch. Sent when non-blank.</summary>
+    public string? DefaultBranch { get; init; }
+}
+
 /// <summary>One entry in a repository file tree (<c>GET /repos/{o}/{n}/contents/{path}</c>).</summary>
 public sealed record ContentEntry
 {

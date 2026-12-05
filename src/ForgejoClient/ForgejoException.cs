@@ -171,6 +171,114 @@ public sealed class NoPermissionException : Exception
 }
 
 /// <summary>
+/// Thrown by <c>create_repo</c> when a repository with the same name
+/// already exists under the target owner (HTTP 409 —
+/// <c>{"message":"The repository with the same name already exists."}</c>,
+/// verified live 2026-12-05). Mapped to the typed <c>repo_exists</c>
+/// error (issue #41).
+/// </summary>
+public sealed class RepoExistsException : Exception
+{
+    /// <summary>The repository name that collided.</summary>
+    public string Name { get; }
+
+    /// <summary>The raw server body, for diagnostics.</summary>
+    public string? ServerBody { get; }
+
+    public RepoExistsException(string name, string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        Name = name;
+        ServerBody = serverBody;
+    }
+}
+
+/// <summary>
+/// Thrown by <c>fork_repo</c> when the target identity has already forked
+/// the source repository (HTTP 409 —
+/// <c>{"message":"repository is already forked by user [uname: …, repo path: …, fork path: …]"}</c>,
+/// verified live 2026-12-05). Mapped to the typed <c>fork_exists</c>
+/// error carrying the existing fork's path — and, best effort, its
+/// browser URL (issue #41: "existing fork → typed fork_exists with the
+/// fork's url, not a 409 crash").
+/// </summary>
+public sealed class ForkExistsException : Exception
+{
+    /// <summary>The source repository (<c>owner/name</c>) that is already forked.</summary>
+    public string SourceRepo { get; }
+
+    /// <summary>The existing fork's <c>owner/name</c>, when the server named it.</summary>
+    public string? ForkPath { get; }
+
+    /// <summary>The existing fork's browser URL, when the best-effort lookup succeeded.</summary>
+    public string? ForkUrl { get; }
+
+    /// <summary>The raw server body, for diagnostics.</summary>
+    public string? ServerBody { get; }
+
+    public ForkExistsException(string sourceRepo, string? forkPath, string? forkUrl, string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        SourceRepo = sourceRepo;
+        ForkPath = forkPath;
+        ForkUrl = forkUrl;
+        ServerBody = serverBody;
+    }
+}
+
+/// <summary>
+/// Thrown by <c>update_repo</c> when the requested rename collides with
+/// an existing repository (HTTP 422 —
+/// <c>{"message":"repository already exists [uname: …, name: …]"}</c>,
+/// verified live 2026-12-05). Mapped to the typed <c>name_taken</c>
+/// error (issue #41). Other 422s (validation unrelated to the name) are
+/// NOT mapped — they pass through as <c>http_422</c>.
+/// </summary>
+public sealed class NameTakenException : Exception
+{
+    /// <summary>The repository name the rename collided with.</summary>
+    public string NewName { get; }
+
+    /// <summary>The raw server body, for diagnostics.</summary>
+    public string? ServerBody { get; }
+
+    public NameTakenException(string newName, string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        NewName = newName;
+        ServerBody = serverBody;
+    }
+}
+
+/// <summary>
+/// Thrown by the repo tools when a repository name violates the
+/// client-side charset rules (issue #41). Mapped to the shared
+/// <c>name_invalid</c> error with zero HTTP calls (the same code
+/// <c>create_branch</c> uses for branch names); the instance re-validates
+/// server-side and a rejection there (422) passes through as
+/// <c>http_422</c>.
+/// </summary>
+public sealed class RepoNameInvalidException : Exception
+{
+    /// <summary>The repository name that was rejected.</summary>
+    public string RepoName { get; }
+
+    /// <summary>The violated rule, in human-readable form.</summary>
+    public string Rule { get; }
+
+    /// <summary>The raw server body, when the rejection came from the server.</summary>
+    public string? ServerBody { get; }
+
+    public RepoNameInvalidException(string repoName, string rule, string message, string? serverBody = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        RepoName = repoName;
+        Rule = rule;
+        ServerBody = serverBody;
+    }
+}
+
+/// <summary>
 /// Thrown by the <c>create_branch</c> surface when the branch name
 /// violates the client-side charset rules (git check-ref-format subset).
 /// Mapped to the typed <c>name_invalid</c> error with zero HTTP calls
