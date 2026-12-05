@@ -54,6 +54,31 @@ public sealed class ForgejoMcpToolSurface
             cancellationToken);
 
     /// <summary>
+    /// Lists the repositories of an organization (backing: <c>GET
+    /// /orgs/{org}/repos</c>) — the org-scoped counterpart of
+    /// <c>list_repos</c> (user-scoped <c>/user/repos</c>), for enumerating
+    /// the repos of another org the token can see on this multi-org
+    /// instance (issue #43).
+    /// </summary>
+    [McpServerTool(Name = "list_org_repos", Destructive = false, Idempotent = true, OpenWorld = true, ReadOnly = true)]
+    [Description("Lists the repositories of an organization (GET /orgs/{org}/repos) — the org-scoped counterpart of list_repos (user-scoped /user/repos). `org` is required (no default-user fallback); an unknown or invisible org fails with the typed error `org_not_found` (not `not_found`) — check the login. `include_private` is forwarded to the endpoint verbatim when set (the current build ignores it — verified live: identical response with or without the flag, since the endpoint already returns every repo visible to the token); kept for forward compatibility. `limit` defaults to 20 and is clamped to 1…100, `page` is 1-based. Returns the standard list envelope: `items` (repository objects), `count`, `total` (this endpoint sends no x-total-count header, so `total` is typically null), `next_page`. An empty result is an empty `items` list, not an error.")]
+    public async Task<string> ListOrgRepos(
+        [Description("Organization login to enumerate (required — there is no default-user fallback; an unknown or invisible org fails with `org_not_found`).")] string org,
+        [Description("Forwarded to the endpoint as `include_private=true` when set. The current Forgejo build ignores the flag (verified live — the endpoint returns every repo visible to the token either way); kept for forward compatibility. Optional.")] bool? include_private = null,
+        [Description("1-based page number of the result page to fetch (default 1).")] int page = 1,
+        [Description("Maximum number of repositories to return per page (default 20; clamped to 1…100).")] int? limit = null,
+        CancellationToken cancellationToken = default)
+        => await CallAsync(async () =>
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(org, nameof(org));
+            if (page < 1)
+                throw new ArgumentOutOfRangeException(nameof(page), page, "page must be >= 1.");
+            var clamped = limit switch { null => 20, < 1 => 1, > 100 => 100, _ => limit.Value };
+            return await _client.ListOrgRepositoriesAsync(
+                org, include_private == true, new Page { Number = page, Size = clamped }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>
     /// Gets metadata for a single repository (backing: <c>GET
     /// /repos/{owner}/{name}</c>). The same document is available as the
     /// <c>forgejo://repo/{owner}/{name}</c> resource.
@@ -1065,6 +1090,10 @@ public sealed class ForgejoMcpToolSurface
         catch (SearchDisabledException e)
         {
             return ErrorJson("search_disabled", e.Message);
+        }
+        catch (OrgNotFoundException e)
+        {
+            return ErrorJson("org_not_found", e.Message);
         }
         catch (ForgejoException e)
         {
